@@ -115,6 +115,8 @@ class Settings(BaseSettings):
 
     # IOC intelligence feeds
     threatfox_auth_key: str = ""
+    # Secret file contains the personal plaintext export URL; never store it in IOCSource.
+    urlhaus_export_url_file: str = ""
     auto_ioc_full_sync_on_startup: bool = True
     auto_threatfox_sync_days: int = 7
     dynamic_db_sync_hour: int = 3

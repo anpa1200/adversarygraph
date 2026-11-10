@@ -9,6 +9,7 @@ storage, review, enrichment, and promotion.
 from __future__ import annotations
 
 import csv
+import errno
 import asyncio
 import hashlib
 import hmac
@@ -22,19 +23,24 @@ import statistics
 import subprocess
 import tempfile
 import time
+import threading
+from contextlib import closing
 from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterable
 
 from fastapi import FastAPI, File, Header, HTTPException, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 
 SCHEMA_VERSION = "pcap-analysis-v1"
-PROFILE_ID = "tshark-evidence-v4"
+PROFILE_ID = "tshark-evidence-v6"
 RULEPACK_VERSION = "pcap-rules-v3"
 MAX_UPLOAD_BYTES = int(os.getenv("PCAP_ANALYZER_MAX_UPLOAD_BYTES", str(512 * 1024 * 1024)))
+# Large captures receive a complete packet-accounting pass, then return initial
+# metadata without repeating deep protocol decoding for every event category.
+LARGE_CAPTURE_METADATA_BYTES = 128 * 1024 * 1024
 TOOL_TIMEOUT_SECONDS = int(os.getenv("PCAP_ANALYZER_TOOL_TIMEOUT_SECONDS", "300"))
 MAX_TOOL_OUTPUT_BYTES = int(os.getenv("PCAP_ANALYZER_MAX_TOOL_OUTPUT_BYTES", str(256 * 1024 * 1024)))
 MAX_EVENTS_PER_KIND = int(os.getenv("PCAP_ANALYZER_MAX_EVENTS_PER_KIND", "50000"))
@@ -117,6 +123,48 @@ app = FastAPI(title="AdversaryGraph PCAP Analyzer", version=SCHEMA_VERSION)
 _SUPPORTED_FIELDS: set[str] | None = None
 _MANIFEST: dict[str, Any] | None = None
 _ANALYSIS_SLOT = asyncio.Semaphore(1)
+_UPLOAD_SLOT = asyncio.Semaphore(1)
+
+
+class CaptureRequestMiddleware:
+    """Admit one capture before multipart parsing can spool it into tmpfs."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope.get("method") != "POST" or not (
+            scope.get("path") == "/analyze" or scope.get("path", "").startswith("/objects/")
+        ):
+            await self.app(scope, receive, send)
+            return
+        headers = dict(scope.get("headers", []))
+        try:
+            _authorize(headers.get(b"authorization", b"").decode("latin-1"))
+        except HTTPException as exc:
+            await JSONResponse({"detail": exc.detail}, status_code=exc.status_code)(scope, receive, send)
+            return
+        # No intervening await before acquisition: competing requests get a
+        # retryable response without their multipart bodies being parsed.
+        if _UPLOAD_SLOT.locked():
+            await JSONResponse(
+                {"detail": "PCAP analyzer is processing another capture; retry after it finishes."},
+                status_code=429, headers={"Retry-After": "15"},
+            )(scope, receive, send)
+            return
+        async with _UPLOAD_SLOT:
+            try:
+                await self.app(scope, receive, send)
+            except OSError as exc:
+                if exc.errno not in {errno.ENOSPC, errno.EDQUOT}:
+                    raise
+                await JSONResponse(
+                    {"detail": "PCAP analyzer temporary storage is full; wait for the current capture to finish and retry."},
+                    status_code=507,
+                )(scope, receive, send)
+
+
+app.add_middleware(CaptureRequestMiddleware)
 
 
 def _canonical(value: Any) -> str:
@@ -179,6 +227,7 @@ def analyzer_manifest() -> dict[str, Any]:
         "capinfos_version": _tool_version("capinfos"),
         "limits": {
             "max_upload_bytes": MAX_UPLOAD_BYTES,
+            "large_capture_metadata_bytes": LARGE_CAPTURE_METADATA_BYTES,
             "tool_timeout_seconds": TOOL_TIMEOUT_SECONDS,
             "max_tool_output_bytes": MAX_TOOL_OUTPUT_BYTES,
             "max_events_per_kind": MAX_EVENTS_PER_KIND,
@@ -234,6 +283,8 @@ async def analyze(
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
     _authorize(authorization)
+    if file.size is not None and file.size > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"Capture exceeds {MAX_UPLOAD_BYTES} byte limit")
     with tempfile.TemporaryDirectory(prefix="ag-pcap-") as temp_name:
         root = Path(temp_name)
         capture = root / "capture.bin"
@@ -249,6 +300,9 @@ async def analyze(
                     raise HTTPException(413, f"Capture exceeds {MAX_UPLOAD_BYTES} byte limit")
                 digest.update(chunk)
                 handle.write(chunk)
+        # Multipart already owns a spooled copy. Release it before decoding
+        # or exporting objects to avoid retaining two full captures in tmpfs.
+        await file.close()
         if total < 24:
             raise HTTPException(400, "Capture is empty or truncated")
         with capture.open("rb") as handle:
@@ -290,6 +344,7 @@ async def recover_object(sha256: str, file: UploadFile = File(...), authorizatio
                 if total > MAX_UPLOAD_BYTES:
                     raise HTTPException(413, "Capture exceeds upload limit")
                 target.write(chunk)
+        await file.close()
         with capture.open("rb") as source:
             if total < 24 or source.read(4) not in _PCAP_MAGICS:
                 raise HTTPException(400, "Invalid capture")
@@ -340,45 +395,85 @@ def _tool_env(root: Path) -> dict[str, str]:
     }
 
 
-def _run_fields(root: Path, capture: Path, kind: str, display_filter: str, requested_fields: Iterable[str]) -> tuple[list[dict[str, str]], bool]:
-    supported = _supported_fields()
-    fields = [field for field in requested_fields if field in supported]
+def _iter_fields(root: Path, capture: Path, kind: str, display_filter: str, requested_fields: Iterable[str]) -> Iterable[dict[str, str]]:
+    """Stream decoder rows without a capture-sized TSV or packet list.
+
+    A watchdog also covers blocked pipe reads. Closing the iterator terminates
+    the decoder, including when an event retention limit has been reached.
+    """
+    fields = [field for field in requested_fields if field in _supported_fields()]
     if "frame.number" not in fields:
         raise RuntimeError("TShark does not expose the required frame.number field")
-    output = root / f"{_SAFE_NAME_RE.sub('-', kind)}.tsv"
     command = [
-        "tshark", "-n", "-2", "-r", str(capture), "-T", "fields",
+        "tshark", "-n", "-r", str(capture), "-T", "fields",
         "-E", "header=y", "-E", "separator=/t", "-E", "quote=d", "-E", "escape=y", "-E", "occurrence=a",
     ]
+    # Two-pass decoding is needed for response links, but packet accounting
+    # needs only a single sequential pass.
+    if kind != "packets":
+        command.insert(2, "-2")
     if display_filter:
         command.extend(["-Y", display_filter])
     for field in fields:
         command.extend(["-e", field])
-    with output.open("wb") as stdout:
-        completed = subprocess.run(
-            command,
-            stdout=stdout,
-            stderr=subprocess.PIPE,
-            timeout=TOOL_TIMEOUT_SECONDS,
-            check=False,
-            env=_tool_env(root),
-            close_fds=True,
-        )
-    if completed.returncode != 0:
-        raise subprocess.CalledProcessError(completed.returncode, command, stderr=completed.stderr.decode("utf-8", errors="replace"))
-    if output.stat().st_size > MAX_TOOL_OUTPUT_BYTES:
-        raise AnalyzerLimitError(f"{kind} decoder output exceeded {MAX_TOOL_OUTPUT_BYTES} bytes")
+    expired = threading.Event()
+    with tempfile.TemporaryFile() as errors:
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors,
+                                   env=_tool_env(root), close_fds=True)
+        def expire() -> None:
+            expired.set()
+            process.kill()
+        timer = threading.Timer(TOOL_TIMEOUT_SECONDS, expire)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert process.stdout is not None
+            header = None
+            retained_bytes = 0
+            while True:
+                # Bound each record even for malformed or enormous fields.
+                raw = process.stdout.readline(MAX_TOOL_OUTPUT_BYTES + 1)
+                if not raw:
+                    break
+                if len(raw) > MAX_TOOL_OUTPUT_BYTES:
+                    raise AnalyzerLimitError(f"{kind} decoder row exceeded {MAX_TOOL_OUTPUT_BYTES} bytes")
+                retained_bytes += len(raw)
+                if kind != "packets" and retained_bytes > MAX_TOOL_OUTPUT_BYTES:
+                    raise AnalyzerLimitError(f"{kind} decoder output exceeded {MAX_TOOL_OUTPUT_BYTES} bytes")
+                values = next(csv.reader([raw.decode("utf-8", errors="replace")], delimiter="\t", quotechar='"'))
+                if header is None:
+                    header = values
+                    continue
+                yield {key: value for key, value in zip(header, values) if key and value}
+            process.wait()
+            if expired.is_set():
+                raise subprocess.TimeoutExpired(command, TOOL_TIMEOUT_SECONDS)
+            if process.returncode:
+                errors.seek(0)
+                raise subprocess.CalledProcessError(process.returncode, command, stderr=errors.read(4096).decode("utf-8", errors="replace"))
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            process.stdout.close()
+
+
+def _run_fields(root: Path, capture: Path, kind: str, display_filter: str, requested_fields: Iterable[str]) -> tuple[list[dict[str, str]], bool]:
     rows: list[dict[str, str]] = []
     truncated = False
-    with output.open("r", encoding="utf-8", errors="replace", newline="") as source:
-        reader = csv.DictReader(source, delimiter="\t", quotechar='"')
-        for row in reader:
-            clean = {key: value for key, value in row.items() if key and value not in (None, "")}
-            if clean and kind != "packets" and len(rows) >= MAX_EVENTS_PER_KIND:
-                truncated = True
-                break
-            if clean:
-                rows.append(clean)
+    with closing(_iter_fields(root, capture, kind, display_filter, requested_fields)) as source:
+        try:
+            for row in source:
+                if row and len(rows) >= MAX_EVENTS_PER_KIND:
+                    truncated = True
+                    break
+                if row:
+                    rows.append(row)
+        except AnalyzerLimitError:
+            # Keep complete records, expose incomplete coverage, never return
+            # an oversized field or claim the retained prefix is exhaustive.
+            truncated = True
     return rows, truncated
 
 
@@ -392,26 +487,40 @@ def analyze_capture(
     scratch: Path,
 ) -> dict[str, Any]:
     manifest = analyzer_manifest()
-    packet_rows, _ = _run_fields(scratch, capture, "packets", "", PACKET_FIELDS)
-    if not packet_rows:
+    with closing(_iter_fields(scratch, capture, "packets", "", PACKET_FIELDS)) as packet_rows:
+        capture_summary, endpoints, flows, protocol_counts = _summarize_packets(source_sha256, packet_rows)
+    if not capture_summary["packet_count"]:
         raise AnalyzerLimitError("Capture contains no decodable packets")
 
+    metadata_only = source_size_bytes > LARGE_CAPTURE_METADATA_BYTES
     coverage: dict[str, Any] = {
+        "analysis_mode": "initial-metadata" if metadata_only else "deep",
+        "packet_scan_complete": True,
+        "application_layer_evaluated": not metadata_only,
         "event_limits": {},
         "warnings": [],
         "encrypted_payload_visibility": "metadata-only",
         "name_resolution": False,
     }
+    if metadata_only:
+        coverage["warnings"].append(
+            "Initial metadata profile for a large capture: all packet metadata was scanned, "
+            "but protocol events and HTTP object recovery were skipped. "
+            "Application-layer findings were not evaluated."
+        )
     events: dict[str, list[dict[str, Any]]] = {}
     for kind, (display_filter, fields) in EVENT_QUERIES.items():
+        if metadata_only:
+            events[kind] = []
+            coverage["event_limits"][kind] = {"returned": 0, "truncated": False, "not_collected": True}
+            continue
         rows, truncated = _run_fields(scratch, capture, kind, display_filter, fields)
         normalized = [_normalize_event(source_sha256, kind, index, row) for index, row in enumerate(rows)]
         events[kind] = normalized
         coverage["event_limits"][kind] = {"returned": len(normalized), "truncated": truncated}
         if truncated:
-            coverage["warnings"].append(f"{kind} events were truncated at {MAX_EVENTS_PER_KIND}")
+            coverage["warnings"].append(f"{kind} events were truncated by the event-count or decoder-byte limit; retained {len(normalized)}")
 
-    capture_summary, endpoints, flows, protocol_counts = _summarize_packets(source_sha256, packet_rows)
     if len(endpoints) >= MAX_ENDPOINTS:
         coverage["warnings"].append(f"endpoints were truncated at {MAX_ENDPOINTS}")
     if len(flows) >= MAX_FLOWS:
@@ -425,7 +534,11 @@ def analyze_capture(
 
     identities = _build_identities(source_sha256, events)
     coverage["http_objects"] = {}
-    artifacts, artifact_warnings = _export_http_objects(scratch, capture, source_sha256, inventory=coverage["http_objects"])
+    if metadata_only:
+        artifacts, artifact_warnings = [], []
+        coverage["http_objects"] = {"not_collected": True}
+    else:
+        artifacts, artifact_warnings = _export_http_objects(scratch, capture, source_sha256, inventory=coverage["http_objects"])
     _bind_objects(artifacts, events)
     coverage["warnings"].extend(artifact_warnings)
     observables = _build_observables(source_sha256, endpoints, events, artifacts)
@@ -434,13 +547,17 @@ def analyze_capture(
     indexed = _build_observables(source_sha256, [], {}, coverage["http_objects"].get("compact_hash_index", []))
     existing_observables = {o["observable_id"] for o in observables}
     observables.extend(o for o in indexed if o["observable_id"] not in existing_observables)
-    findings = _build_findings(source_sha256, events)
-    findings.extend(_context_findings(source_sha256, events))
-    findings.extend(_unclassified_findings(source_sha256, events, flows))
+    findings: list[dict[str, Any]] = []
+    if not metadata_only:
+        findings = _build_findings(source_sha256, events)
+        findings.extend(_context_findings(source_sha256, events))
+        findings.extend(_unclassified_findings(source_sha256, events, flows))
     coverage["complete_within_profile"] = not coverage["warnings"]
     coverage["limitations"] = ["Encrypted application contents are not decrypted", "Protocol decoding and heuristic findings do not establish malware family or attribution", "No endpoint execution, persistence, or credential-theft proof without corresponding evidence"]
     attack_candidates = _attack_candidates(findings)
     summary = _deterministic_summary(capture_summary, endpoints, flows, events, findings, artifacts)
+    if metadata_only:
+        summary += " Initial metadata only; application-layer findings were not evaluated."
 
     semantic = {
         "schema_version": SCHEMA_VERSION,
@@ -522,17 +639,19 @@ def _normalize_event(source_sha256: str, kind: str, index: int, row: dict[str, s
     return normalized
 
 
-def _summarize_packets(source_sha256: str, rows: list[dict[str, str]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
+def _summarize_packets(source_sha256: str, rows: Iterable[dict[str, str]]) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, int]]:
     endpoints: dict[str, dict[str, Any]] = {}
     flows: dict[tuple[Any, ...], dict[str, Any]] = {}
     protocols: Counter[str] = Counter()
     first_epoch: float | None = None
     last_epoch: float | None = None
     captured_bytes = 0
+    packet_count = 0
     interfaces: set[int] = set()
     encapsulations: set[int] = set()
 
     for row in rows:
+        packet_count += 1
         frame = _int(row.get("frame.number"))
         timestamp = _float(row.get("frame.time_epoch"))
         length = max(0, _int(row.get("frame.len")))
@@ -551,23 +670,26 @@ def _summarize_packets(source_sha256: str, rows: list[dict[str, str]]) -> tuple[
         src_ip = _first(row, "ip.src", "ipv6.src")
         dst_ip = _first(row, "ip.dst", "ipv6.dst")
         for ip, mac, direction in ((src_ip, row.get("eth.src", ""), "sent"), (dst_ip, row.get("eth.dst", ""), "received")):
-            if not ip:
+            if not ip or (ip not in endpoints and len(endpoints) >= MAX_ENDPOINTS):
                 continue
-            entry = endpoints.setdefault(ip, {
-                "endpoint_id": "endpoint-" + hashlib.sha256(f"{source_sha256}|{ip}".encode()).hexdigest()[:24],
-                "ip": ip,
-                "ip_version": _ip_version(ip),
-                "is_private": _is_private(ip),
-                "mac_addresses": set(),
-                "packets_sent": 0,
-                "packets_received": 0,
-                "bytes_sent": 0,
-                "bytes_received": 0,
-                "first_seen_epoch": str(timestamp or ""),
-                "last_seen_epoch": str(timestamp or ""),
-                "evidence_frames": [],
-            })
-            if mac:
+            entry = endpoints.get(ip)
+            if entry is None:
+                entry = {
+                    "endpoint_id": "endpoint-" + hashlib.sha256(f"{source_sha256}|{ip}".encode()).hexdigest()[:24],
+                    "ip": ip,
+                    "ip_version": _ip_version(ip),
+                    "is_private": _is_private(ip),
+                    "mac_addresses": set(),
+                    "packets_sent": 0,
+                    "packets_received": 0,
+                    "bytes_sent": 0,
+                    "bytes_received": 0,
+                    "first_seen_epoch": str(timestamp or ""),
+                    "last_seen_epoch": str(timestamp or ""),
+                    "evidence_frames": [],
+                }
+                endpoints[ip] = entry
+            if mac and len(entry["mac_addresses"]) < 16:
                 entry["mac_addresses"].add(mac.lower())
             entry[f"packets_{direction}"] += 1
             entry[f"bytes_{direction}"] += length
@@ -629,7 +751,7 @@ def _summarize_packets(source_sha256: str, rows: list[dict[str, str]]) -> tuple[
     flow_rows = sorted(flows.values(), key=lambda item: (item["first_frame"], item["flow_id"]))[:MAX_FLOWS]
     duration = max(0.0, (last_epoch or 0.0) - (first_epoch or 0.0)) if first_epoch is not None and last_epoch is not None else 0.0
     capture = {
-        "packet_count": len(rows),
+        "packet_count": packet_count,
         "captured_bytes": captured_bytes,
         "first_packet_epoch": str(first_epoch or ""),
         "last_packet_epoch": str(last_epoch or ""),

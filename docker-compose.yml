@@ -249,7 +249,7 @@ services:
       context: .
       dockerfile: docker/malwaregraph/Dockerfile
       args:
-        MALWAREGRAPH_REF: ${MALWAREGRAPH_REF:-79f604c6b59522cc993c82d32e081e8357bba98a}
+        MALWAREGRAPH_REF: ${MALWAREGRAPH_REF:-cee0620f585c5353c75477b1b84df6f3258a5af0}
     restart: unless-stopped
     environment:
       HOME: /tmp
@@ -543,6 +543,7 @@ services:
       ATTCK_DOMAINS: ${ATTCK_DOMAINS:-enterprise-attack,mobile-attack,ics-attack,atlas}
       ATTCK_DATA_DIR: /app/data/attck
       THREATFOX_AUTH_KEY: ${THREATFOX_AUTH_KEY:-}
+      URLHAUS_EXPORT_URL_FILE: ${URLHAUS_EXPORT_URL_FILE:-}
       AUTO_IOC_FULL_SYNC_ON_STARTUP: ${AUTO_IOC_FULL_SYNC_ON_STARTUP:-true}
       AUTO_THREATFOX_SYNC_DAYS: ${AUTO_THREATFOX_SYNC_DAYS:-7}
       DYNAMIC_DB_SYNC_HOUR: ${DYNAMIC_DB_SYNC_HOUR:-3}
@@ -709,6 +710,7 @@ services:
       RAG_RETENTION_MINUTE: ${RAG_RETENTION_MINUTE:-45}
       ATTCK_DATA_DIR: /app/data/attck
       THREATFOX_AUTH_KEY: ${THREATFOX_AUTH_KEY:-}
+      URLHAUS_EXPORT_URL_FILE: ${URLHAUS_EXPORT_URL_FILE:-}
       AUTO_IOC_FULL_SYNC_ON_STARTUP: ${AUTO_IOC_FULL_SYNC_ON_STARTUP:-true}
       AUTO_THREATFOX_SYNC_DAYS: ${AUTO_THREATFOX_SYNC_DAYS:-7}
       DYNAMIC_DB_IOC_SYNC_DAYS: ${DYNAMIC_DB_IOC_SYNC_DAYS:-7}
@@ -794,6 +796,7 @@ services:
       REDIS_URL: redis://:${REDIS_PASSWORD:?REDIS_PASSWORD is required; set a strong value in .env}@redis:6379/0
       ATTCK_DATA_DIR: /app/data/attck
       THREATFOX_AUTH_KEY: ${THREATFOX_AUTH_KEY:-}
+      URLHAUS_EXPORT_URL_FILE: ${URLHAUS_EXPORT_URL_FILE:-}
       OTX_API_KEY: ${OTX_API_KEY:-}
       VIRUSTOTAL_API_KEY: ${VIRUSTOTAL_API_KEY:-}
       URLSCAN_API_KEY: ${URLSCAN_API_KEY:-}

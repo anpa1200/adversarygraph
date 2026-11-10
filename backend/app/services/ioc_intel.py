@@ -22,6 +22,10 @@ from app.core.version import APP_USER_AGENT
 from app.models.attack import AptGroup, AttackVersion, Technique
 from app.models.ioc import IOCActorLink, IOCIndicator, IOCSource
 from app.services.ai.factory import get_adapter
+from app.services.urlhaus_feed import (
+    URLhausExportError, PUBLIC_URLHAUS_PROVENANCE,
+    fetch_urlhaus_plaintext, is_legacy_urlhaus_source,
+)
 from app.services.sector_intel import normalize_label
 from app.services.taxonomy import normalize_freeform_tags
 
@@ -483,9 +487,19 @@ async def sync_custom_source(
         raise ValueError(f"IOC source {source_id} has no URL")
 
     try:
-        response = await asyncio.to_thread(safe_get, source.url, timeout=90)
-        response.raise_for_status()
-        items = _parse_custom_feed(response.text, source.kind, source_id, source.url)
+        if is_legacy_urlhaus_source(source.url, source.kind):
+            plaintext = await asyncio.to_thread(fetch_urlhaus_plaintext, settings.urlhaus_export_url_file)
+            items = _parse_custom_feed(plaintext, source.kind, source_id, PUBLIC_URLHAUS_PROVENANCE)
+        else:
+            response = await asyncio.to_thread(safe_get, source.url, timeout=90)
+            response.raise_for_status()
+            items = _parse_custom_feed(response.text, source.kind, source_id, source.url)
+    except URLhausExportError as exc:
+        # Never log a traceback containing an authenticated export URL.
+        logger.warning("URLhaus custom source sync failed source_id=%s: %s", source_id, str(exc))
+        await _mark_existing_source(session, source, "error", str(exc))
+        await session.commit()
+        raise
     except ValueError as exc:
         # SSRF guard blocked the URL
         logger.warning("Custom IOC source URL rejected source_id=%s", source_id, exc_info=True)

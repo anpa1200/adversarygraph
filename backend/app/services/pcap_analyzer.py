@@ -156,7 +156,7 @@ async def analyze_capture(handle: BinaryIO, filename: str) -> dict[str, Any]:
                 detail = candidate[:500]
         except (ValueError, AttributeError):
             pass
-        status_code = response.status_code if response.status_code in {400, 413, 422} else 502
+        status_code = response.status_code if response.status_code in {400, 413, 422, 429, 507} else 502
         raise PcapAnalyzerError(detail, status_code=status_code)
     try:
         payload = response.json()

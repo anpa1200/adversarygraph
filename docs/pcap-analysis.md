@@ -53,9 +53,39 @@ the manifest and therefore creates a new analysis authority record. The API
 independently recomputes the semantic result hash and rejects source or
 manifest mismatches.
 
+## Large captures and metadata for LLM review
+
+Captures above 128 MiB use an **initial metadata** profile: one complete
+packet-accounting pass returns counts, protocol totals, endpoints and flows.
+Repeated deep protocol scans and HTTP object recovery are skipped, so the
+result explicitly says application-layer findings were not evaluated. This
+profile sets `coverage.analysis_mode=initial-metadata`,
+`packet_scan_complete=true`, and `application_layer_evaluated=false` and adds a
+coverage warning. Zero findings in this mode is not a clean verdict. Smaller
+captures retain the deep profile.
+
+The packet-accounting pass streams TShark rows directly into bounded endpoint
+and flow aggregates. It no longer writes a capture-sized TSV or retains every
+packet row, and total packet metadata may exceed the former 256 MiB output
+limit. Capture counts cover the complete packet pass. Event passes retain only
+a bounded prefix; hitting their count or decoded-byte budget returns coverage
+warnings and `complete_within_profile=false`, rather than rejecting the entire
+capture. Timeouts, per-record byte limits, upload limits and container resource
+limits still apply. This is not unlimited capture support: the default upload
+limit remains 512 MiB and the decoder timeout is 300 seconds per pass.
+
+In a completed deterministic analysis, users with export permission can select
+**LLM metadata JSON**. The download is at most 64 KiB and includes capture
+counts, protocol counts, up to 50 endpoints/flows/findings, numeric frame
+references, source TLP, and coverage warnings. Packet payloads, decoded event
+contents, object bytes, filenames, identities, URLs and HTTP headers are
+excluded. IP addresses remain present. Review the metadata and source TLP
+before sharing it with an authorized LLM. This action downloads a local file;
+it does not call a model or automatically upload evidence externally.
+
 ## Rule-pack boundary
 
-### Evidence profile v4 and rule pack v3
+### Evidence profile v6 and rule pack v3
 
 The v2 manifest includes the analyzer source-code SHA-256. The API returns the
 original verified JSON object without Pydantic default insertion or field

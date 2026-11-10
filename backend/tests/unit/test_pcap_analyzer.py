@@ -115,3 +115,24 @@ def test_report_preserves_evidence_and_attribution_boundary() -> None:
     assert "T1071.001 Web Protocols" in report
     assert "investigation lead, not attribution" in report
     assert "Packet and protocol facts are deterministic" in report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [429, 507])
+async def test_analyzer_capacity_errors_preserve_status_and_safe_detail(monkeypatch, status):
+    from app.services import pcap_analyzer as service
+    class Response:
+        status_code = status
+        def json(self): return {'detail': 'Temporary capacity unavailable; retry later.'}
+    class Client:
+        def __init__(self, **kwargs): pass
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def post(self, *args, **kwargs): return Response()
+    monkeypatch.setattr(service.httpx, 'AsyncClient', Client)
+    capture = io.BytesIO(b'capture')
+    with pytest.raises(PcapAnalyzerError) as error:
+        await service.analyze_capture(capture, 'sample.pcap')
+    assert error.value.status_code == status
+    assert str(error.value) == 'Temporary capacity unavailable; retry later.'
+    assert capture.tell() == 0
