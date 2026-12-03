@@ -142,7 +142,7 @@ export function Navigator() {
   }, [selectedTechniques, domain]);
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex h-[calc(100dvh-1.5rem)] min-h-0 min-w-0 shrink-0 flex-col">
       <Header title="ATT&CK Navigator" />
 
       <LayerControls
@@ -175,7 +175,7 @@ export function Navigator() {
         showOnlyOverlay={showOnlyOverlay}    onToggleOverlay={() => setShowOnlyOverlay(v => !v)}
         hasOverlay={overlayTechniques.size > 0 || comparisonLayers.length > 0}
       />
-      <div className="flex items-center gap-2 px-4 py-1.5 border-b border-gray-800 bg-gray-900 text-[10px]">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 px-4 py-1.5 border-b border-gray-800 bg-gray-900 text-[10px]">
         <button onClick={() => setCoverageImportOpen(true)} className="border border-green-800 text-green-400 px-2 py-1 rounded">Import coverage</button>
         {coverageTechniques.size > 0 && <>
           <span className="text-green-500">{coverageTechniques.size} covered</span>
@@ -197,9 +197,9 @@ export function Navigator() {
       </div>
 
       {/* Main workspace row */}
-      <div className="flex flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* Matrix */}
-        <div className="flex-1 overflow-hidden relative">
+        <div className="relative min-h-0 min-w-0 flex-1 overflow-hidden">
           {isLoading && <LoadingOverlay />}
 
           {!isLoading && !hasData && <EmptyState />}

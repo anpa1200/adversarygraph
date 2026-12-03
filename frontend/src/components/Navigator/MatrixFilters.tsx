@@ -24,7 +24,7 @@ export function MatrixFilters({
   hasOverlay,
 }: Props) {
   return (
-    <div className="flex items-center gap-2 px-4 py-1.5 bg-gray-900/80 border-b border-gray-800 text-xs shrink-0">
+    <div className="flex flex-wrap items-center gap-2 px-4 py-1.5 bg-gray-900/80 border-b border-gray-800 text-xs shrink-0">
       {/* Search */}
       <input
         type="text"

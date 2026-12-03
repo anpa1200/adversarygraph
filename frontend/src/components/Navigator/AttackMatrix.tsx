@@ -10,7 +10,7 @@
  *   - all click / keyboard events
  */
 
-import { useRef, useEffect, useCallback, useMemo } from 'react';
+import { useRef, useEffect, useCallback, useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import type { Tactic, TechniqueListItem } from '@/types/attack';
 import type { MatrixData } from '@/hooks/useAttackMatrix';
@@ -20,7 +20,7 @@ import type { ComparisonLayer } from '@/store';
 const COL_WIDTH = 138;
 const PARENT_CELL_H = 52;
 const SUB_CELL_H = 38;
-const TACTIC_HEADER_H = 56;
+const TACTIC_HEADER_H = 88;
 const COL_GAP = 3;
 
 // ── Layer colour system ───────────────────────────────────────────────────────
@@ -30,7 +30,7 @@ const COLORS = {
   userOnly:    { bg: '#7f1d1d', border: '#e94560', id: '#fca5a5', name: '#fff' },
   overlayOnly: { bg: '#1e3a5f', border: '#3b82f6', id: '#93c5fd', name: '#dbeafe' },
   shared:      { bg: '#78350f', border: '#f59e0b', id: '#fde68a', name: '#fef3c7' },
-  none:        { bg: '#1f2937', border: '#374151', id: '#4b5563', name: '#6b7280' },
+  none:        { bg: '#1f2937', border: '#374151', id: '#9ca3af', name: '#d1d5db' },
 } as const;
 
 function cellColors(
@@ -103,75 +103,139 @@ export function AttackMatrix({
   const containerRef = useRef<HTMLDivElement>(null);
   const innerRef     = useRef<HTMLDivElement>(null);
 
-  // ── D3 zoom setup ───────────────────────────────────────────────────────────
+  const viewActions = useRef({ zoomIn: () => {}, zoomOut: () => {}, reset: () => {}, fit: () => {} });
+  const [zoomPercent, setZoomPercent] = useState(82);
+
+  // Keep the canvas inside its viewport. Its transformed dimensions must not
+  // contribute to page layout, and ordinary wheel scrolling must not zoom it.
   useEffect(() => {
     const container = containerRef.current;
-    const inner     = innerRef.current;
+    const inner = innerRef.current;
     if (!container || !inner) return;
 
-    const zoom = d3
-      .zoom<HTMLDivElement, unknown>()
+    const constrain = (transform: d3.ZoomTransform) => {
+      const minX = Math.min(16, container.clientWidth - inner.offsetWidth * transform.k - 16);
+      const minY = Math.min(16, container.clientHeight - inner.offsetHeight * transform.k - 16);
+      return d3.zoomIdentity
+        .translate(Math.max(minX, Math.min(16, transform.x)), Math.max(minY, Math.min(16, transform.y)))
+        .scale(transform.k);
+    };
+    const sel = d3.select(container);
+    const zoom = d3.zoom<HTMLDivElement, unknown>()
       .scaleExtent([0.15, 2.5])
-      // Prevent zoom hijacking clicks on cells
-      .filter((event) => {
-        const target = event.target as HTMLElement;
-        return !target.closest('[data-matrix-cell]') || event.type !== 'mousedown';
+      .constrain(constrain)
+      .filter(event => {
+        if (event.type === 'wheel') return event.ctrlKey || event.metaKey;
+        if (event.button) return false;
+        return !(event.target as HTMLElement).closest('[data-matrix-cell]');
       })
       .on('zoom', (event: d3.D3ZoomEvent<HTMLDivElement, unknown>) => {
         const { x, y, k } = event.transform;
         inner.style.transform = `translate(${x}px,${y}px) scale(${k})`;
+        setZoomPercent(Math.round(k * 100));
       });
-
-    const sel = d3.select(container);
-    sel.call(zoom);
-    // Start slightly zoomed out so the full matrix is visible
-    sel.call(zoom.transform, d3.zoomIdentity.translate(16, 16).scale(0.82));
-
-    // Double-click resets to initial view instead of zooming in
-    sel.on('dblclick.zoom', () =>
-      sel.transition().duration(400).call(zoom.transform, d3.zoomIdentity.translate(16, 16).scale(0.82))
-    );
-
-    return () => {
-      sel.on('.zoom', null);
-      sel.on('dblclick.zoom', null);
+    const reset = () => sel.call(zoom.transform, constrain(d3.zoomIdentity.translate(16, 16).scale(0.82)));
+    const fit = () => {
+      const scale = Math.max(0.15, Math.min(1, (container.clientWidth - 32) / inner.offsetWidth));
+      sel.call(zoom.transform, constrain(d3.zoomIdentity.translate(16, 16).scale(scale)));
     };
-  }, []); // mount-only
+    const pan = (dx: number, dy: number) => {
+      const current = d3.zoomTransform(container);
+      sel.call(zoom.transform, constrain(current.translate(-dx / current.k, -dy / current.k)));
+    };
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? container.clientHeight : 1;
+      pan((event.deltaX + (event.shiftKey ? event.deltaY : 0)) * unit, event.shiftKey ? 0 : event.deltaY * unit);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.target !== container) return;
+      const delta: Record<string, [number, number]> = {
+        ArrowLeft: [-80, 0], ArrowRight: [80, 0], ArrowUp: [0, -80], ArrowDown: [0, 80],
+      };
+      if (delta[event.key]) {
+        event.preventDefault();
+        pan(...delta[event.key]);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        reset();
+      }
+    };
+    sel.call(zoom);
+    sel.on('dblclick.zoom', event => {
+      if (!(event.target as HTMLElement).closest('[data-matrix-cell]')) reset();
+    });
+    viewActions.current = {
+      zoomIn: () => sel.call(zoom.scaleBy, 1.2),
+      zoomOut: () => sel.call(zoom.scaleBy, 1 / 1.2),
+      reset,
+      fit,
+    };
+    reset();
+    container.addEventListener('wheel', onWheel, { passive: false });
+    container.addEventListener('keydown', onKeyDown);
+    // Re-clamp after panel/viewport changes, filtering, or sub-technique expansion.
+    const observer = new ResizeObserver(() => sel.call(zoom.transform, constrain(d3.zoomTransform(container))));
+    observer.observe(container);
+    observer.observe(inner);
+    return () => {
+      observer.disconnect();
+      container.removeEventListener('wheel', onWheel);
+      container.removeEventListener('keydown', onKeyDown);
+      sel.on('.zoom', null);
+    };
+  }, []);
 
   // Memoised stable callbacks so cells don't re-render on zoom
   const handleToggle   = useCallback(onToggleTechnique, [onToggleTechnique]);
   const handleExpanded = useCallback(onToggleExpanded,  [onToggleExpanded]);
 
   return (
-    <div
-      ref={containerRef}
-      className="w-full h-full overflow-hidden select-none"
-      style={{ background: '#0d1117', cursor: 'grab' }}
-    >
-      {/* transformOrigin top-left so D3 transform coords are intuitive */}
+    <div className="flex h-full min-h-0 min-w-0 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-gray-800 bg-gray-900 px-3 py-1 text-xs text-gray-300" aria-label="Matrix view controls">
+        <button type="button" aria-label="Zoom out" onClick={() => viewActions.current.zoomOut()} className="rounded border border-gray-600 px-2 py-1">−</button>
+        <output aria-label="Matrix zoom" className="w-10 text-center">{zoomPercent}%</output>
+        <button type="button" aria-label="Zoom in" onClick={() => viewActions.current.zoomIn()} className="rounded border border-gray-600 px-2 py-1">+</button>
+        <button type="button" onClick={() => viewActions.current.fit()} className="rounded border border-gray-600 px-2 py-1">Fit width</button>
+        <button type="button" onClick={() => viewActions.current.reset()} className="rounded border border-gray-600 px-2 py-1">Reset view</button>
+        <span className="text-gray-400">Scroll to pan · Shift+scroll sideways · Ctrl+scroll to zoom</span>
+      </div>
       <div
-        ref={innerRef}
-        className="flex gap-[3px] p-2"
-        style={{ transformOrigin: '0 0', willChange: 'transform' }}
+        ref={containerRef}
+        role="region"
+        aria-label="ATT&CK matrix"
+        tabIndex={0}
+        data-testid="attack-matrix-viewport"
+        className="relative min-h-0 min-w-0 flex-1 overflow-hidden select-none"
+        style={{ background: '#0d1117', cursor: 'grab' }}
       >
-        {tactics.map((tactic) => (
-          <TacticColumn
-            key={tactic.shortname}
-            tactic={tactic}
-            techniques={techniquesByTactic.get(tactic.shortname) ?? []}
-            subtechsByParent={subtechsByParent}
-            parentsWithSubs={parentsWithSubs}
-            selectedTechniques={selectedTechniques}
-            overlayTechniques={overlayTechniques}
-            comparisonLayers={comparisonLayers}
-            coverageTechniques={coverageTechniques}
-            simulationTechniques={simulationTechniques}
-            simulationMode={simulationMode}
-            expandedTechniques={expandedTechniques}
-            onToggle={handleToggle}
-            onToggleExpanded={handleExpanded}
-          />
-        ))}
+        {/* transformOrigin top-left so D3 transform coords are intuitive */}
+        <div
+          ref={innerRef}
+          data-testid="attack-matrix-canvas"
+          className="absolute left-0 top-0 flex w-max gap-[3px] p-2"
+          style={{ transformOrigin: '0 0', willChange: 'transform' }}
+        >
+          {tactics.map((tactic) => (
+            <TacticColumn
+              key={tactic.shortname}
+              tactic={tactic}
+              techniques={techniquesByTactic.get(tactic.shortname) ?? []}
+              subtechsByParent={subtechsByParent}
+              parentsWithSubs={parentsWithSubs}
+              selectedTechniques={selectedTechniques}
+              overlayTechniques={overlayTechniques}
+              comparisonLayers={comparisonLayers}
+              coverageTechniques={coverageTechniques}
+              simulationTechniques={simulationTechniques}
+              simulationMode={simulationMode}
+              expandedTechniques={expandedTechniques}
+              onToggle={handleToggle}
+              onToggleExpanded={handleExpanded}
+            />
+          ))}
+        </div>
       </div>
     </div>
   );
@@ -232,14 +296,15 @@ function TacticColumn({
     <div style={{ width: COL_WIDTH, flexShrink: 0 }}>
       {/* Header */}
       <div
+        data-testid="matrix-tactic-header"
         style={{ height: TACTIC_HEADER_H, background: '#991b1b', borderRadius: 4 }}
-        className="flex flex-col items-center justify-center px-2 mb-[3px]"
+        className="flex flex-col items-center justify-center px-2 py-1 mb-[3px]"
       >
         <span className="text-white font-bold text-[10px] text-center leading-tight line-clamp-2">
           {tactic.name}
         </span>
         <span className="text-red-300 text-[8px] mt-0.5 font-mono">{tactic.attack_id}</span>
-        <div className="flex gap-2 mt-1">
+        <div className="flex h-3 shrink-0 gap-2 mt-1">
           {selectedCount > 0 && (
             <span className="text-[8px] bg-mitre-accent/40 text-red-200 px-1 rounded">
               {selectedCount}↑

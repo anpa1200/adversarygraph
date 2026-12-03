@@ -454,7 +454,7 @@ export function AttackSimulation() {
   if (!routeSimulationId) {
     const expandedParentCount = [...simulationExpandedParents].filter(id => matrixData.parentsWithSubs.has(id)).length;
     return (
-      <div className="flex h-full flex-col">
+      <div className="flex h-[calc(100dvh-1.5rem)] min-h-0 shrink-0 flex-col">
         <Header title="Attack Simulation" />
         <main className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <section className="border-b border-gray-800 bg-gray-950 px-6 py-4">
