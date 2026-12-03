@@ -189,3 +189,11 @@ async def test_detection_generate_skeleton(client: AsyncClient):
     assert data["technique_id"] == "T1059.001"
     assert data["format"] == "sigma"
     assert data["content"]
+
+
+@pytest.mark.asyncio
+async def test_atlas_import_rejects_malformed_nested_records(client):
+    for payload in ({'techniques': ['AML.T0000']}, {'type': 'bundle', 'objects': [1]},
+                    {'type': 'bundle', 'objects': [{'external_references': ['bad']}]}):
+        response = await client.post('/api/pipeline/import/atlas', json=payload)
+        assert response.status_code == 422

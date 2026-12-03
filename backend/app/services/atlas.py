@@ -3,6 +3,15 @@ from __future__ import annotations
 
 def normalize_atlas(payload: dict) -> dict:
     """Normalize MITRE ATLAS STIX or the public AdversaryGraph web data shape."""
+    field = "objects" if payload.get("type") == "bundle" else "techniques"
+    rows = payload.get(field, [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError(f"{field} must be an array of objects")
+    if field == "objects":
+        for row in rows:
+            refs = row.get("external_references", [])
+            if not isinstance(refs, list) or any(not isinstance(ref, dict) for ref in refs):
+                raise ValueError("external_references must be an array of objects")
     if payload.get("type") == "bundle":
         techniques = [
             {

@@ -1020,7 +1020,7 @@ async def test_reindex_queue_failure_preserves_redispatchable_state_and_is_sanit
     assert audits[0].action == "rag.index.queue"
 
 
-async def test_reindex_reuses_an_active_run_without_double_queueing(
+async def test_reindex_redispatches_recent_run_without_creating_duplicate_authority(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -1045,8 +1045,9 @@ async def test_reindex_reuses_an_active_run_without_double_queueing(
         "run_id": str(active.id),
         "status": "running",
         "deduplicated": True,
+        "redispatched": True,
     }
-    queue.assert_not_called()
+    queue.assert_called_once_with(str(active.id))
     assert _objects(RAGIndexRun) == [active]
 
 

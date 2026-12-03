@@ -5,6 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
+from requests import HTTPError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_session
@@ -325,6 +326,12 @@ async def sync_github_security_advisories(
         await audit(session, user, "sync.cve.github_advisories", "cve_source", details={"ecosystem": ecosystem, "severity": severity, "limit": limit})
         await session.commit()
         return result
+    except HTTPError as exc:
+        upstream_status = exc.response.status_code if exc.response is not None else None
+        logger.warning("GitHub advisory provider rejected request status=%s", upstream_status)
+        if upstream_status in {403, 429}:
+            raise HTTPException(503, "GitHub advisory access is unavailable or rate-limited. Review feed credentials and retry later.", headers={"Retry-After": "60"}) from exc
+        raise HTTPException(502, "GitHub advisory provider request failed") from exc
     except Exception as exc:
         logger.error("GitHub Advisory sync failed: %s", exc, exc_info=True)
         raise HTTPException(500, "Operation failed. See server logs.") from exc

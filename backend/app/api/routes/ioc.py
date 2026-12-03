@@ -1158,6 +1158,7 @@ async def actor_ioc_csv_route(
     writer = csv.DictWriter(
         output,
         fieldnames=[
+            "id",
             "value",
             "type",
             "source",
@@ -1174,16 +1175,22 @@ async def actor_ioc_csv_route(
             "relationship",
             "evidence",
         ],
+        extrasaction="ignore",
     )
     writer.writeheader()
     for row in rows:
-        writer.writerow(
-            {
-                **row,
-                "technique_ids": ",".join(row.get("technique_ids") or []),
-                "tags": ",".join(row.get("tags") or []),
-            }
-        )
+        cells = {
+            **row,
+            "technique_ids": ",".join(row.get("technique_ids") or []),
+            "tags": ",".join(row.get("tags") or []),
+        }
+        # Feed text is untrusted even when quoted by the CSV writer. Keep
+        # spreadsheet applications from evaluating exported text as formulas.
+        writer.writerow({
+            key: "'" + value if isinstance(value, str) and
+                (value.startswith(("\t", "\r", "\n")) or value.lstrip().startswith(("=", "+", "-", "@"))) else value
+            for key, value in cells.items()
+        })
     output.seek(0)
     return StreamingResponse(
         iter([output.getvalue()]),

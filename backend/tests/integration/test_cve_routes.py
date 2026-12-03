@@ -196,3 +196,38 @@ async def test_cve_graph_route(client: AsyncClient, monkeypatch):
     resp = await client.get("/api/cve/CVE-2026-12345/graph")
     assert resp.status_code == 200
     assert resp.json()["cve_id"] == "CVE-2026-12345"
+
+
+@pytest.mark.asyncio
+async def test_github_rate_limit_is_a_retryable_dependency_error(client, monkeypatch):
+    from requests import HTTPError, Response
+    from app.api.routes import cve
+    async def rate_limited(*args, **kwargs):
+        response = Response(); response.status_code = 403
+        raise HTTPError('sensitive provider detail', response=response)
+    monkeypatch.setattr(cve, 'sync_github_advisories', rate_limited)
+    response = await client.post('/api/cve/sync/github-advisories?limit=1')
+    assert response.status_code == 503
+    assert response.headers['retry-after'] == '60'
+    assert 'sensitive provider detail' not in response.text
+
+
+@pytest.mark.asyncio
+async def test_slow_feed_network_io_does_not_block_health_requests(client, monkeypatch):
+    import asyncio
+    import time
+    from types import SimpleNamespace
+    from app.services import cve_intel
+    def slow_get(*args, **kwargs):
+        time.sleep(0.5)
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'vulnerabilities': []})
+    monkeypatch.setattr(cve_intel, 'safe_get', slow_get)
+    started = time.monotonic()
+    pending = asyncio.create_task(client.post('/api/cve/sync/nvd?days=1&limit=1'))
+    await asyncio.sleep(0.02)
+    health = await client.get('/api/health')
+    elapsed = time.monotonic() - started
+    response = await pending
+    assert health.status_code == 200
+    assert elapsed < 0.3, 'Feed network IO blocked unrelated HTTP requests'
+    assert response.status_code == 200, response.text

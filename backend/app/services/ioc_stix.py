@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from sqlalchemy import select
@@ -139,6 +142,9 @@ async def import_ioc_stix_bundle(
         url=source_url or "local-stix-import",
         kind="custom-json",
         source_id=source_id,
+        # These are manually imported STIX/TAXII snapshots. The generic JSON
+        # feed parser cannot refresh them (and local markers are not URLs).
+        enabled=False,
     )
     by_id: dict[str, dict[str, Any]] = {}
     for obj in objects:
@@ -175,13 +181,41 @@ async def import_taxii_collection(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     auth = (username, password) if username and password else None
-    try:
-        response = await async_safe_get(objects_url, timeout=60, headers=headers, auth=auth)
-    except ValueError as exc:
-        raise ValueError(f"TAXII URL rejected: {exc}") from exc
-    response.raise_for_status()
-    payload = response.json()
-    bundle = payload if payload.get("type") == "bundle" else {"type": "bundle", "objects": payload.get("objects", [])}
+    # TAXII 2.1 pagination tokens are opaque query values, never destination
+    # URLs. Gather a bounded complete collection before any database writes so
+    # later-page failures/report evidence cannot leave a misleading partial import.
+    objects: list[dict[str, Any]] = []
+    seen_tokens: set[str] = set()
+    current_url = objects_url
+    total_bytes = 0
+    async with asyncio.timeout(120):
+        for _ in range(50):
+            response = await async_safe_get(current_url, timeout=60, headers=headers, auth=auth)
+            response.raise_for_status()
+            payload = response.json()
+            if not isinstance(payload, dict) or not isinstance(payload.get("objects", []), list):
+                raise ValueError("TAXII response must be an envelope with an optional objects array")
+            if any(not isinstance(obj, dict) for obj in payload.get("objects", [])):
+                raise ValueError("TAXII objects must be JSON objects")
+            total_bytes += len(json.dumps(payload, ensure_ascii=False).encode())
+            objects.extend(payload.get("objects", []))
+            if total_bytes > 32 * 1024 * 1024 or len(objects) > 50_000:
+                raise ValueError("TAXII collection exceeds the import budget; narrow the collection query")
+            more = payload.get("more", False)
+            if not isinstance(more, bool):
+                raise ValueError("TAXII more must be a boolean")
+            if not more:
+                break
+            token = payload.get("next")
+            if not isinstance(token, str) or not token or len(token) > 4096 or token in seen_tokens:
+                raise ValueError("TAXII pagination token is missing, invalid, or repeated")
+            seen_tokens.add(token)
+            parsed = urlsplit(objects_url)
+            query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True) if key != "next"]
+            current_url = urlunsplit(parsed._replace(query=urlencode([*query, ("next", token)])))
+        else:
+            raise ValueError("TAXII collection exceeds the page budget; narrow the collection query")
+    bundle = {"type": "bundle", "objects": objects}
     return await import_ioc_stix_bundle(
         session,
         bundle,

@@ -1028,42 +1028,31 @@ async def reindex(
         .limit(1)
     )
     if active_run is not None:
-        should_dispatch = active_run.status == "queued" or rag_index_run_is_stale(
-            active_run
+        # Heartbeats can remain recent after a worker is killed or replaced.
+        # Redispatch the same durable run; the worker's corpus advisory lock
+        # prevents duplicate execution and permits immediate safe takeover.
+        await audit(
+            db,
+            user,
+            "rag.index.redispatch",
+            "rag_index_run",
+            str(active_run.id),
+            {"status": active_run.status, "stale": rag_index_run_is_stale(active_run)},
         )
-        if should_dispatch:
-            await audit(
-                db,
-                user,
-                "rag.index.redispatch",
-                "rag_index_run",
-                str(active_run.id),
-                {
-                    "status": active_run.status,
-                    "stale": rag_index_run_is_stale(active_run),
-                },
-            )
         # Release the transaction-scoped enqueue lock before contacting Redis.
         await db.commit()
-        if should_dispatch:
-            try:
-                reconcile_rag.delay(str(active_run.id))
-            except Exception as exc:
-                # Publication errors can be ambiguous after broker acceptance,
-                # and another request may already have redispatched this row.
-                # Preserve its recoverable state for the next idempotent pass.
-                raise HTTPException(
-                    503,
-                    "RAG index worker queue is unavailable",
-                ) from exc
-        response = {
+        try:
+            reconcile_rag.delay(str(active_run.id))
+        except Exception as exc:
+            # Preserve the run after ambiguous broker acceptance; retries use
+            # the same authority row and are serialized by the corpus lock.
+            raise HTTPException(503, "RAG index worker queue is unavailable") from exc
+        return {
             "run_id": str(active_run.id),
             "status": active_run.status,
             "deduplicated": True,
+            "redispatched": True,
         }
-        if should_dispatch:
-            response["redispatched"] = True
-        return response
     run = RAGIndexRun(
         status="queued",
         source_types=body.source_types or list(rag_service.SUPPORTED_SOURCE_TYPES),

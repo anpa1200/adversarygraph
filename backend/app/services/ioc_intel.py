@@ -392,6 +392,8 @@ async def create_ioc_source(
     url: str,
     kind: str = "custom-json",
     source_id: str | None = None,
+    *,
+    enabled: bool = True,
 ) -> IOCSource:
     if kind not in CUSTOM_FEED_KINDS:
         raise ValueError(f"Unsupported custom feed kind: {kind}")
@@ -406,7 +408,7 @@ async def create_ioc_source(
             label=label.strip() or source_id,
             kind=kind,
             url=url.strip(),
-            enabled=True,
+            enabled=enabled,
             sync_status="configured",
         )
         .on_conflict_do_update(
@@ -415,7 +417,7 @@ async def create_ioc_source(
                 "label": label.strip() or source_id,
                 "kind": kind,
                 "url": url.strip(),
-                "enabled": True,
+                "enabled": enabled,
                 "sync_status": "configured",
                 "sync_error": "",
             },

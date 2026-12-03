@@ -133,6 +133,10 @@ class LLMAdapter(ABC):
         """Return an async iterator that yields response text chunks."""
         ...
 
+    async def complete_text(self, system: str, user: str) -> str:
+        """Complete unrestricted text without requiring a JSON output contract."""
+        return await self._raw_complete(system, user)
+
     async def extract(self, text: str, domain: str = "enterprise-attack") -> ExtractionResult:
         """Run extraction and parse the structured JSON response."""
         user_msg = USER_TEMPLATE.format(domain=domain, text=text[:40_000])  # guard against huge inputs

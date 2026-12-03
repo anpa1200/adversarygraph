@@ -5,7 +5,7 @@ import hashlib
 import logging
 from datetime import UTC, datetime
 from collections.abc import Sequence
-from typing import Any, Literal, cast
+from typing import Any, Literal, cast as type_cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.encoders import jsonable_encoder
@@ -1919,7 +1919,7 @@ def _source_out(source: ThreatSource) -> ThreatSourceOut:
         source_type=source.source_type,
         url=source.url,
         reliability=source.reliability,
-        tlp=cast(TLP, valid_tlp),
+        tlp=type_cast(TLP, valid_tlp),
         legal_sensitive=source.legal_sensitive,
         enabled=source.enabled,
         notes=source.notes,

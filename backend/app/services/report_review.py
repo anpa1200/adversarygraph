@@ -2057,12 +2057,12 @@ async def apply_ai_advisory(
                 }
             )
 
-        actor = part.get("actor_identification") if isinstance(part.get("actor_identification"), dict) else {}
-        actor_name = _clean_string(actor.get("actor_name"), 120)
+        actor_advisory = part.get("actor_identification") if isinstance(part.get("actor_identification"), dict) else {}
+        actor_name = _clean_string(actor_advisory.get("actor_name"), 120)
         if _GROUP_ID.fullmatch(actor_name):
             actor_name = actor_name.upper()
-        basis = _clean_string(actor.get("basis"), 50)
-        actor_evidence = list(actor.get("evidence") or [])[:4]
+        basis = _clean_string(actor_advisory.get("basis"), 50)
+        actor_evidence = list(actor_advisory.get("evidence") or [])[:4]
         bound_actor = next(
             (
                 bound

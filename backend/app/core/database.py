@@ -35,7 +35,9 @@ async_session_factory = async_sessionmaker(
 
 
 class Base(DeclarativeBase):
-    pass
+    # Async ORM serialization cannot lazy-load server-generated UPDATE values
+    # such as updated_at after flush. PostgreSQL RETURNING loads them eagerly.
+    __mapper_args__ = {"eager_defaults": True}
 
 
 def _decode_catalog_char(value: object) -> str:
@@ -653,16 +655,36 @@ async def create_tables() -> None:
                 f"column ({rag_vector_type}); perform the documented corpus schema migration "
                 "and full reindex before restarting"
             )
-        await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS created VARCHAR(50) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS modified VARCHAR(50) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS attack_version VARCHAR(50) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS contributors JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS external_references JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS source_text TEXT DEFAULT ''"))
-        await conn.execute(
-            text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS source_provenance JSONB NOT NULL DEFAULT '{}'::jsonb")
-        )
-        await conn.execute(text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS tlp VARCHAR(20) DEFAULT 'TLP:AMBER+STRICT'"))
+        # Even ALTER ... IF NOT EXISTS takes ACCESS EXCLUSIVE before checking.
+        # Avoid blocking readers behind a no-op upgrade during a rolling restart.
+        column_rows = await conn.execute(text("""
+            SELECT c.relname, a.attname, a.attnotnull,
+                   pg_get_expr(d.adbin, d.adrelid)
+            FROM pg_attribute a
+            JOIN pg_class c ON c.oid = a.attrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+            WHERE n.nspname = current_schema() AND a.attnum > 0 AND NOT a.attisdropped
+        """))
+        known_columns = {(row[0], row[1]): (row[2], row[3]) for row in column_rows}
+        if ("apt_groups", "created") not in known_columns:
+            await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS created VARCHAR(50) DEFAULT ''"))
+        if ("apt_groups", "modified") not in known_columns:
+            await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS modified VARCHAR(50) DEFAULT ''"))
+        if ("apt_groups", "attack_version") not in known_columns:
+            await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS attack_version VARCHAR(50) DEFAULT ''"))
+        if ("apt_groups", "contributors") not in known_columns:
+            await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS contributors JSONB DEFAULT '[]'::jsonb"))
+        if ("apt_groups", "external_references") not in known_columns:
+            await conn.execute(text("ALTER TABLE apt_groups ADD COLUMN IF NOT EXISTS external_references JSONB DEFAULT '[]'::jsonb"))
+        if ("analysis_sessions", "source_text") not in known_columns:
+            await conn.execute(text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS source_text TEXT DEFAULT ''"))
+        if ("analysis_sessions", "source_provenance") not in known_columns:
+            await conn.execute(
+                text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS source_provenance JSONB NOT NULL DEFAULT '{}'::jsonb")
+            )
+        if ("analysis_sessions", "tlp") not in known_columns:
+            await conn.execute(text("ALTER TABLE analysis_sessions ADD COLUMN IF NOT EXISTS tlp VARCHAR(20) DEFAULT 'TLP:AMBER+STRICT'"))
         await conn.execute(
             text("""
             UPDATE analysis_sessions
@@ -671,12 +693,22 @@ async def create_tables() -> None:
                OR tlp NOT IN ('TLP:CLEAR', 'TLP:GREEN', 'TLP:AMBER', 'TLP:AMBER+STRICT', 'TLP:RED')
         """)
         )
-        await conn.execute(text("ALTER TABLE analysis_sessions ALTER COLUMN tlp SET DEFAULT 'TLP:AMBER+STRICT'"))
-        await conn.execute(text("ALTER TABLE analysis_sessions ALTER COLUMN tlp SET NOT NULL"))
-        await conn.execute(text("ALTER TABLE ioc_indicators ADD COLUMN IF NOT EXISTS technique_ids JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS provenance JSONB DEFAULT '{}'::jsonb"))
-        await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS analysis_session_id UUID"))
+        if "TLP:AMBER+STRICT" not in str(known_columns.get(("analysis_sessions", "tlp"), (False, ""))[1]):
+            await conn.execute(text("ALTER TABLE analysis_sessions ALTER COLUMN tlp SET DEFAULT 'TLP:AMBER+STRICT'"))
+        if not known_columns.get(("analysis_sessions", "tlp"), (False, ""))[0]:
+            await conn.execute(text("ALTER TABLE analysis_sessions ALTER COLUMN tlp SET NOT NULL"))
+        if ("ioc_indicators", "technique_ids") not in known_columns:
+            await conn.execute(text("ALTER TABLE ioc_indicators ADD COLUMN IF NOT EXISTS technique_ids JSONB DEFAULT '[]'::jsonb"))
+        await conn.execute(text("""
+            CREATE INDEX IF NOT EXISTS ix_ioc_indicators_normalized_lookup
+            ON ioc_indicators (lower(btrim(value)), lower(btrim(indicator_type)), source_id)
+        """))
+        if ("report_intake", "tags") not in known_columns:
+            await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
+        if ("report_intake", "provenance") not in known_columns:
+            await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS provenance JSONB DEFAULT '{}'::jsonb"))
+        if ("report_intake", "analysis_session_id") not in known_columns:
+            await conn.execute(text("ALTER TABLE report_intake ADD COLUMN IF NOT EXISTS analysis_session_id UUID"))
         await conn.execute(
             text(r"""
             UPDATE report_intake AS intake
@@ -744,41 +776,75 @@ async def create_tables() -> None:
         await conn.execute(
             text("CREATE INDEX IF NOT EXISTS ix_intelligence_relationship_target ON intelligence_relationships (target_type, target_id)")
         )
-        await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(50) DEFAULT 'local'"))
-        await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS external_subject VARCHAR(255) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN DEFAULT false"))
-        await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS mfa_secret TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS web_probe_requested BOOLEAN DEFAULT false"))
-        await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS web_probe_result JSONB DEFAULT '{}'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS additional_scanners JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS scanner_results JSONB DEFAULT '{}'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS inventory_update JSONB DEFAULT '{}'::jsonb"))
+        if ("user_accounts", "permissions") not in known_columns:
+            await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '[]'::jsonb"))
+        if ("user_accounts", "auth_provider") not in known_columns:
+            await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS auth_provider VARCHAR(50) DEFAULT 'local'"))
+        if ("user_accounts", "external_subject") not in known_columns:
+            await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS external_subject VARCHAR(255) DEFAULT ''"))
+        if ("user_accounts", "mfa_enabled") not in known_columns:
+            await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN DEFAULT false"))
+        if ("user_accounts", "mfa_secret") not in known_columns:
+            await conn.execute(text("ALTER TABLE user_accounts ADD COLUMN IF NOT EXISTS mfa_secret TEXT DEFAULT ''"))
+        if ("threat_asset_scans", "web_probe_requested") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS web_probe_requested BOOLEAN DEFAULT false"))
+        if ("threat_asset_scans", "web_probe_result") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS web_probe_result JSONB DEFAULT '{}'::jsonb"))
+        if ("threat_asset_scans", "additional_scanners") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS additional_scanners JSONB DEFAULT '[]'::jsonb"))
+        if ("threat_asset_scans", "scanner_results") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS scanner_results JSONB DEFAULT '{}'::jsonb"))
+        if ("threat_asset_scans", "inventory_update") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_asset_scans ADD COLUMN IF NOT EXISTS inventory_update JSONB DEFAULT '{}'::jsonb"))
         await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_auth_sessions_revoked_at ON auth_sessions (revoked_at)"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ALTER COLUMN case_id DROP NOT NULL"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS scope TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS priority VARCHAR(40) DEFAULT 'P3 Monitor'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS owner VARCHAR(255) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS source_type VARCHAR(80) DEFAULT 'manual'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS source_ref VARCHAR(500) DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tactics JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS required_fields JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS query_language VARCHAR(40) DEFAULT 'generic'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS query_text TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS time_range_start TIMESTAMPTZ"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS time_range_end TIMESTAMPTZ"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS expected_evidence TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS false_positive_notes TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS assumptions TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS result_summary TEXT DEFAULT ''"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS disposition VARCHAR(60) DEFAULT 'undetermined'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tlp VARCHAR(20) DEFAULT 'TLP:AMBER'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS created_by VARCHAR(255) DEFAULT 'local'"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now()"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"))
-        await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ"))
+        if known_columns.get(("threat_hunt_requests", "case_id"), (False, ""))[0]:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ALTER COLUMN case_id DROP NOT NULL"))
+        if ("threat_hunt_requests", "description") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "scope") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS scope TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "priority") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS priority VARCHAR(40) DEFAULT 'P3 Monitor'"))
+        if ("threat_hunt_requests", "owner") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS owner VARCHAR(255) DEFAULT ''"))
+        if ("threat_hunt_requests", "source_type") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS source_type VARCHAR(80) DEFAULT 'manual'"))
+        if ("threat_hunt_requests", "source_ref") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS source_ref VARCHAR(500) DEFAULT ''"))
+        if ("threat_hunt_requests", "tactics") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tactics JSONB DEFAULT '[]'::jsonb"))
+        if ("threat_hunt_requests", "required_fields") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS required_fields JSONB DEFAULT '[]'::jsonb"))
+        if ("threat_hunt_requests", "tags") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tags JSONB DEFAULT '[]'::jsonb"))
+        if ("threat_hunt_requests", "query_language") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS query_language VARCHAR(40) DEFAULT 'generic'"))
+        if ("threat_hunt_requests", "query_text") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS query_text TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "time_range_start") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS time_range_start TIMESTAMPTZ"))
+        if ("threat_hunt_requests", "time_range_end") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS time_range_end TIMESTAMPTZ"))
+        if ("threat_hunt_requests", "expected_evidence") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS expected_evidence TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "false_positive_notes") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS false_positive_notes TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "assumptions") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS assumptions TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "result_summary") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS result_summary TEXT DEFAULT ''"))
+        if ("threat_hunt_requests", "disposition") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS disposition VARCHAR(60) DEFAULT 'undetermined'"))
+        if ("threat_hunt_requests", "tlp") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS tlp VARCHAR(20) DEFAULT 'TLP:AMBER'"))
+        if ("threat_hunt_requests", "created_by") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS created_by VARCHAR(255) DEFAULT 'local'"))
+        if ("threat_hunt_requests", "updated_at") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT now()"))
+        if ("threat_hunt_requests", "completed_at") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS completed_at TIMESTAMPTZ"))
+        if ("threat_hunt_requests", "archived_at") not in known_columns:
+            await conn.execute(text("ALTER TABLE threat_hunt_requests ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ"))
         await conn.execute(
             text("""
             UPDATE threat_hunt_requests AS hunt

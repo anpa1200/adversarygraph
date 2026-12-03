@@ -5,6 +5,8 @@ import uuid
 from dataclasses import dataclass
 from typing import Any
 
+from fastapi.encoders import jsonable_encoder
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -280,7 +282,7 @@ async def create_case_from_signal(
         tlp=signal.tlp,
         legal_sensitive=signal.legal_sensitive,
         recommended_actions=actions,
-        product_context=[mapping_to_dict(m) for m in mappings],
+        product_context=jsonable_encoder([mapping_to_dict(m) for m in mappings]),
         tags=_case_tags(signal, score, mappings),
         created_by=actor,
     )

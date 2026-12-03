@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from typing import Any
+from collections.abc import AsyncIterator
+
+from sqlalchemy.orm import load_only
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -24,6 +27,32 @@ from app.services.taxonomy import (
     normalize_freeform_tags,
 )
 from app.services.unified_model import forward_existing_threat_radar_to_unified_model
+
+
+_TAXONOMY_BATCH_SIZE = 500
+
+
+async def _bounded_rows(session: AsyncSession, model, *, lock: bool = False) -> AsyncIterator[Any]:
+    """Flush and release each keyset page without committing the caller's transaction."""
+    key = next(iter(model.__table__.primary_key.columns))
+    after = None
+    while True:
+        statement = select(model).order_by(key).limit(_TAXONOMY_BATCH_SIZE)
+        if after is not None:
+            statement = statement.where(key > after)
+        if lock:
+            statement = statement.with_for_update()
+        rows = list((await session.execute(statement)).scalars().all())
+        if not rows:
+            return
+        after = getattr(rows[-1], key.key)
+        for row in rows:
+            yield row
+        await session.flush()
+        for row in rows:
+            session.expunge(row)
+        if len(rows) < _TAXONOMY_BATCH_SIZE:
+            return
 
 
 async def normalize_existing_taxonomy(session: AsyncSession, *, commit: bool = True) -> dict[str, Any]:
@@ -63,7 +92,7 @@ async def taxonomy_normalization_status(session: AsyncSession) -> dict[str, Any]
     checked = 0
     raw_examples: dict[str, list[str]] = {}
     for table_name, (model, attr) in tables.items():
-        rows = list((await session.execute(select(model).limit(500))).scalars().all())
+        rows = list((await session.execute(select(model).options(load_only(getattr(model, attr))).limit(500))).scalars().all())
         checked += len(rows)
         examples: list[str] = []
         for row in rows:
@@ -190,16 +219,9 @@ def _has_legacy_analyst_review(result: AnalysisResult) -> bool:
 async def _normalize_iocs(session: AsyncSession, stats: dict[str, Any]) -> None:
     changed = 0
     skipped_protected = 0
-    rows = list(
-        (
-            await session.execute(
-                select(IOCIndicator)
-                .order_by(IOCIndicator.id)
-                .with_for_update()
-            )
-        ).scalars().all()
-    )
-    for row in rows:
+    scanned = 0
+    async for row in _bounded_rows(session, IOCIndicator, lock=True):
+        scanned += 1
         # These rows are immutable projections of an approved promotion
         # manifest.  Rewriting even their taxonomy fields would make the live
         # projection diverge from the evidence-bound promotion artifact.
@@ -219,7 +241,7 @@ async def _normalize_iocs(session: AsyncSession, stats: dict[str, Any]) -> None:
     _record(
         stats,
         "ioc_indicators",
-        len(rows),
+        scanned,
         changed,
         skipped_protected=skipped_protected,
     )
@@ -227,8 +249,9 @@ async def _normalize_iocs(session: AsyncSession, stats: dict[str, Any]) -> None:
 
 async def _normalize_cves(session: AsyncSession, stats: dict[str, Any]) -> None:
     changed = 0
-    rows = list((await session.execute(select(CVERecord))).scalars().all())
-    for row in rows:
+    scanned = 0
+    async for row in _bounded_rows(session, CVERecord, lock=False):
+        scanned += 1
         tags = normalize_freeform_tags(row.tags or [])
         raw = dict(row.raw or {})
         if row.tags and row.tags != tags:
@@ -237,7 +260,7 @@ async def _normalize_cves(session: AsyncSession, stats: dict[str, Any]) -> None:
             row.tags = tags
             row.raw = raw
             changed += 1
-    _record(stats, "cve_records", len(rows), changed)
+    _record(stats, "cve_records", scanned, changed)
 
 
 async def _normalize_assets(session: AsyncSession, stats: dict[str, Any]) -> None:
@@ -365,8 +388,9 @@ async def _normalize_evidence_graph(session: AsyncSession, stats: dict[str, Any]
 
 async def _normalize_retrohunt(session: AsyncSession, stats: dict[str, Any]) -> None:
     changed = 0
-    rows = list((await session.execute(select(RetroHuntSignal))).scalars().all())
-    for row in rows:
+    scanned = 0
+    async for row in _bounded_rows(session, RetroHuntSignal, lock=False):
+        scanned += 1
         sector_tags = canonical_values("sector", row.sector_tags or [])
         tech_tags = canonical_values("technology", row.tech_tags or [])
         cve_ids = canonical_values("cve", row.cve_ids or [])
@@ -397,7 +421,7 @@ async def _normalize_retrohunt(session: AsyncSession, stats: dict[str, Any]) -> 
             for field_name, field_value in normalized_fields.items():
                 setattr(row, field_name, field_value)
             changed += 1
-    _record(stats, "retrohunt_signals", len(rows), changed)
+    _record(stats, "retrohunt_signals", scanned, changed)
 
 
 async def _normalize_sector_intel(session: AsyncSession, stats: dict[str, Any]) -> None:

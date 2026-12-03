@@ -335,7 +335,10 @@ async def import_misp(
 async def import_atlas(
     payload: dict, db: AsyncSession = Depends(get_session), user: TeamUser = Depends(manage_pipeline_feeds), _body=Depends(_limit_10mb)
 ):
-    result = normalize_atlas(payload)
+    try:
+        result = normalize_atlas(payload)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     await audit(db, user, "import.atlas", "framework", "atlas", {"technique_count": result["technique_count"]})
     await db.commit()
     return result

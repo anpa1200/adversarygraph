@@ -8,10 +8,10 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.core.config import settings
 from app.core.safe_http import safe_get, safe_post
@@ -229,7 +229,7 @@ async def sync_nvd_recent(session: AsyncSession, *, days: int = 7, limit: int = 
         headers["apiKey"] = settings.nvd_api_key
     source = await session.get(CVESource, NVD_SOURCE_ID)
     try:
-        response = safe_get(NVD_API_URL, params=params, headers=headers, timeout=60)
+        response = await asyncio.to_thread(safe_get, NVD_API_URL, params=params, headers=headers, timeout=60)
         response.raise_for_status()
         payload = response.json()
         items = [_parse_nvd_vulnerability(item) for item in payload.get("vulnerabilities", []) if isinstance(item, dict)]
@@ -274,7 +274,7 @@ async def sync_nvd_cve_ids(session: AsyncSession, cve_ids: list[str], *, limit: 
         if index:
             await asyncio.sleep(request_delay)
         try:
-            response = safe_get(NVD_API_URL, params={"cveId": cve_id}, headers=headers, timeout=30)
+            response = await asyncio.to_thread(safe_get, NVD_API_URL, params={"cveId": cve_id}, headers=headers, timeout=30)
             response.raise_for_status()
             payload = response.json()
             items = [_parse_nvd_vulnerability(item) for item in payload.get("vulnerabilities", []) if isinstance(item, dict)]
@@ -321,7 +321,7 @@ async def sync_cisa_kev(session: AsyncSession) -> dict[str, Any]:
     await ensure_cve_sources(session)
     source = await session.get(CVESource, CISA_KEV_SOURCE_ID)
     try:
-        response = safe_get(CISA_KEV_URL, headers={"User-Agent": APP_USER_AGENT}, timeout=60)
+        response = await asyncio.to_thread(safe_get, CISA_KEV_URL, headers={"User-Agent": APP_USER_AGENT}, timeout=60)
         response.raise_for_status()
         payload = response.json()
         vulns = payload.get("vulnerabilities", [])
@@ -365,7 +365,7 @@ async def sync_github_advisories(session: AsyncSession, *, ecosystem: str = "", 
         headers["Authorization"] = f"Bearer {settings.github_token}"
     source = await session.get(CVESource, GHSA_SOURCE_ID)
     try:
-        response = safe_get(GHSA_API_URL, params=params, headers=headers, timeout=60)
+        response = await asyncio.to_thread(safe_get, GHSA_API_URL, params=params, headers=headers, timeout=60)
         response.raise_for_status()
         payload = response.json()
         advisories = payload if isinstance(payload, list) else []
@@ -414,7 +414,7 @@ async def sync_epss_scores(session: AsyncSession, *, limit: int = 500) -> dict[s
     errors: list[str] = []
     for chunk in _chunks(cve_ids, 100):
         try:
-            response = safe_get(EPSS_API_URL, params={"cve": ",".join(chunk)}, headers=headers, timeout=60)
+            response = await asyncio.to_thread(safe_get, EPSS_API_URL, params={"cve": ",".join(chunk)}, headers=headers, timeout=60)
             response.raise_for_status()
             payload = response.json()
             data = payload.get("data", []) if isinstance(payload, dict) else []
@@ -478,7 +478,7 @@ async def sync_osv_packages(session: AsyncSession, packages: list[dict[str, Any]
         return {"source": OSV_SOURCE_ID, "mode": "osv-querybatch", "requested": 0, "fetched": 0, "inserted": 0, "updated": 0, "package_results": []}
 
     try:
-        response = safe_post(OSV_QUERY_BATCH_URL, json={"queries": queries}, headers={"User-Agent": APP_USER_AGENT}, timeout=90)
+        response = await asyncio.to_thread(safe_post, OSV_QUERY_BATCH_URL, json={"queries": queries}, headers={"User-Agent": APP_USER_AGENT}, timeout=90)
         response.raise_for_status()
         payload = response.json()
         results = payload.get("results", []) if isinstance(payload, dict) else []
@@ -492,7 +492,7 @@ async def sync_osv_packages(session: AsyncSession, packages: list[dict[str, Any]
                     parsed = _parse_osv_vuln(vuln, package)
                     if not parsed and vuln.get("id"):
                         try:
-                            detail = _fetch_osv_vuln_detail(str(vuln["id"]))
+                            detail = await asyncio.to_thread(_fetch_osv_vuln_detail, str(vuln["id"]))
                         except Exception:
                             logger.exception("OSV detail fetch failed advisory_id=%s", vuln.get("id"))
                             detail = None
@@ -804,16 +804,40 @@ async def cve_correlation_graph(session: AsyncSession, cve_id: str) -> dict[str,
     return {"cve_id": detail["cve_id"], "nodes": list(deduped_nodes.values()), "edges": edges}
 
 
+async def _correlation_rows(session: AsyncSession, model, *, options, condition=None):
+    after = None
+    while True:
+        statement = select(model).options(*options).order_by(model.id).limit(500)
+        if after is not None:
+            statement = statement.where(model.id > after)
+        if condition is not None:
+            statement = statement.where(condition)
+        rows = list((await session.execute(statement)).scalars().all())
+        if not rows:
+            return
+        after = rows[-1].id
+        for row in rows:
+            yield row
+        await session.flush()
+        for row in rows:
+            if isinstance(row, IOCIndicator):
+                for link in row.actor_links:
+                    session.expunge(link)
+            session.expunge(row)
+        if len(rows) < 500:
+            return
+
+
 async def correlate_cves(session: AsyncSession) -> dict[str, int]:
     """Create strict links where local source fields explicitly mention CVE/TTP/actor evidence."""
     await ensure_cve_sources(session)
-    cves = (await session.execute(select(CVERecord))).scalars().all()
-    existing_cve_ids = {cve.cve_id for cve in cves}
+    existing_cve_ids = set((await session.scalars(select(CVERecord.cve_id))).all())
     technique_links = 0
     ioc_links = 0
     actor_links = 0
 
-    for cve in cves:
+    async for cve in _correlation_rows(session, CVERecord,
+            options=[load_only(CVERecord.cve_id, CVERecord.description, CVERecord.kev_required_action, CVERecord.references, CVERecord.source_id)]):
         text = " ".join([
             cve.description or "",
             cve.kev_required_action or "",
@@ -829,8 +853,13 @@ async def correlate_cves(session: AsyncSession) -> dict[str, int]:
                 confidence=85,
             )
 
-    indicators = (await session.execute(select(IOCIndicator).options(selectinload(IOCIndicator.actor_links)))).scalars().all()
-    for indicator in indicators:
+    # Filter in PostgreSQL before hydrating potentially large raw feed payloads.
+    candidate_text = func.concat_ws(" ", IOCIndicator.value, IOCIndicator.description,
+        IOCIndicator.source_url, IOCIndicator.malware_family, IOCIndicator.campaign,
+        cast(IOCIndicator.tags, String), cast(IOCIndicator.raw, String))
+    async for indicator in _correlation_rows(session, IOCIndicator,
+            options=[selectinload(IOCIndicator.actor_links)],
+            condition=candidate_text.ilike("%cve-%")):
         text = " ".join([
             indicator.value or "",
             indicator.description or "",

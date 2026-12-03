@@ -5,9 +5,10 @@ from time import perf_counter, sleep
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
+from sqlalchemy.exc import DBAPIError
 
 from app.core.config import settings
 from app.core.database import async_session_factory, get_session
@@ -159,7 +160,13 @@ async def taxonomy_status(
 async def normalize_taxonomy(
     db=Depends(get_session), user: TeamUser = Depends(manage_taxonomy)
 ) -> dict[str, Any]:
-    result = await normalize_existing_taxonomy(db, commit=False)
+    try:
+        result = await normalize_existing_taxonomy(db, commit=False)
+    except DBAPIError as exc:
+        await db.rollback()
+        if getattr(exc.orig, "sqlstate", None) in {"40P01", "40001"}:
+            raise HTTPException(409, "Concurrent maintenance changed these records. Retry normalization after active imports finish.") from exc
+        raise
     await audit(
         db,
         user,

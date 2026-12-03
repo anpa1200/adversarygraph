@@ -577,6 +577,9 @@ reviewed evidence explicitly establishes it.
 Current stage: {stage}
 Allowed suggested_patch fields: {allowed}
 
+Field types and bounds (authoritative JSON Schema; omit optional fields instead of changing their types):
+{canonical_json(_RawAssistOutput.model_json_schema())}
+
 Return ONLY one JSON object with exactly these keys:
 {{
   "summary": "concise analyst-facing summary",

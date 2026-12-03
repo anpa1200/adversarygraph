@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.rag import RAGIndexRun
-from app.tasks.rag import acquire_rag_enqueue_lock, rag_index_run_is_stale, reconcile_rag
+from app.tasks.rag import acquire_rag_enqueue_lock, reconcile_rag
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +52,6 @@ async def queue_rag_after_ingest(
             .order_by(RAGIndexRun.created_at.desc())
             .limit(1)
         )
-        if running is not None and rag_index_run_is_stale(running):
-            await db.commit()
-            reconcile_rag.delay(str(running.id))
-            return {"status": "running", "queued": True, "run_id": str(running.id)}
         run = RAGIndexRun(
             status="queued",
             source_types=selected,
@@ -64,11 +60,10 @@ async def queue_rag_after_ingest(
         )
         db.add(run)
         await db.commit()
-        # When another run owns the corpus lock this row is the durable
-        # follow-up. The completing worker dispatches it; Celery Beat is a
-        # second recovery path if that worker is lost.
-        if running is None:
-            reconcile_rag.delay(str(run.id))
+        # A persisted running row can outlive a stopped worker. Always dispatch
+        # this durable follow-up: the task's corpus advisory lock, rather than
+        # the row's status, determines whether it must retry behind a live run.
+        reconcile_rag.delay(str(run.id))
         return {
             "status": "queued",
             "queued": True,

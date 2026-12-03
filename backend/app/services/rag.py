@@ -22,7 +22,7 @@ from typing import Any
 from urllib.parse import quote, urlsplit, urlunsplit
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import String, cast, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -1017,10 +1017,17 @@ async def reconcile_corpus(
     await db.flush()
 
     try:
-        records = await collect_source_records(db, selected)
-        run.documents_seen = len(records)
+        # High-volume feed sources must never materialize the entire corpus or
+        # all its ORM chunks. Reconcile fixed-size keyset pages and flush each
+        # page so SQLAlchemy can release its source/document identity objects.
+        for source_type in selected:
+            if source_type in {"ioc", "cve"}:
+                await _reconcile_feed_batches(db, run, source_type, now, include_embeddings)
+        remaining = tuple(t for t in selected if t not in {"ioc", "cve"})
+        records = await collect_source_records(db, remaining) if remaining else []
+        run.documents_seen += len(records)
 
-        existing = await _load_existing_documents(db, selected)
+        existing = await _load_existing_documents(db, remaining)
         existing_by_key = {
             (doc.source_type, doc.source_id, doc.source_version): doc
             for doc in existing
@@ -1083,8 +1090,8 @@ async def reconcile_corpus(
                 pending_embeddings,
                 heartbeat=persist_heartbeat,
             )
-            run.embeddings_created = created
-            run.embeddings_failed = failed
+            run.embeddings_created += created
+            run.embeddings_failed += failed
 
         run.status = "degraded" if run.embeddings_failed else "completed"
         if run.embeddings_failed:
@@ -1118,6 +1125,109 @@ async def reconcile_corpus(
                 type(status_exc).__name__,
             )
         raise
+
+
+_FEED_RECONCILE_BATCH_SIZE = 500
+
+
+async def _reconcile_feed_batches(
+    db: AsyncSession,
+    run: RAGIndexRun,
+    source_type: str,
+    now: datetime,
+    include_embeddings: bool,
+) -> None:
+    """Bound source rows, documents, chunks and pending embeddings per page.
+
+    A failed lexical pass is rolled back by the caller. Tombstones are applied
+    only after a successful source scan. The task's dedicated advisory-lock
+    connection serializes reconciliation even across embedding commits.
+    """
+    key_column = IOCIndicator.id if source_type == "ioc" else CVERecord.cve_id
+    collector = _collect_iocs if source_type == "ioc" else _collect_cves
+    last_key = None
+    while True:
+        statement = select(key_column).order_by(key_column).limit(_FEED_RECONCILE_BATCH_SIZE)
+        if last_key is not None:
+            statement = statement.where(key_column > last_key)
+        source_ids = list((await db.scalars(statement)).all())
+        if not source_ids:
+            break
+        last_key = source_ids[-1]
+        records = await collector(db, source_ids)
+        documents = list((await db.scalars(
+            select(RAGDocument)
+            .options(selectinload(RAGDocument.chunks))
+            .where(RAGDocument.source_type == source_type,
+                   RAGDocument.source_id.in_([str(value) for value in source_ids]))
+        )).all())
+        by_key = {(doc.source_id, doc.source_version): doc for doc in documents}
+        seen = set()
+        pending = []
+        run.documents_seen += len(records)
+        for record in records:
+            key = (record.source_id, record.source_version)
+            seen.add(key)
+            document = by_key.get(key)
+            changed = document is None or _document_needs_update(document, record) or not document.chunks
+            if document is None:
+                document = _new_document(record, now)
+                db.add(document)
+                documents.append(document)
+                run.documents_created += 1
+            else:
+                _apply_record(document, record, now if changed else None)
+                if changed:
+                    run.documents_updated += 1
+            if changed:
+                run.chunks_created += _reconcile_document_chunks(
+                    document, record,
+                    embedding_requested=bool(include_embeddings and settings.rag_embedding_enabled),
+                )
+            if include_embeddings and settings.rag_embedding_enabled:
+                pending.extend(chunk for chunk in document.chunks if _embedding_needed(chunk))
+        # Also remove records that still exist in the source but no longer pass
+        # authoritative promotion/policy checks, and obsolete source versions.
+        for document in documents:
+            if (document.source_id, document.source_version) not in seen and document.is_active:
+                document.is_active = False
+                document.indexed_at = now
+                run.documents_removed += 1
+        await db.flush()
+        if pending:
+            await db.commit()
+
+            async def heartbeat() -> None:
+                run.heartbeat_at = datetime.now(timezone.utc)
+                await db.commit()
+
+            created, failed = await _embed_chunks(pending, heartbeat=heartbeat)
+            run.embeddings_created += created
+            run.embeddings_failed += failed
+            await db.flush()
+        # Explicitly detach clean derived objects. Never expunge the run or
+        # unrelated caller state; source objects use weak identity references.
+        for document in documents:
+            for chunk in list(document.chunks):
+                if chunk in db:
+                    db.expunge(chunk)
+            if document in db:
+                db.expunge(document)
+        run.heartbeat_at = datetime.now(timezone.utc)
+
+    # A SQL anti-join handles deleted raw records without retaining a corpus-
+    # sized Python set or loading any chunk relationships.
+    still_exists = exists(select(key_column).where(
+        cast(key_column, String) == RAGDocument.source_id
+    ))
+    removed = await db.execute(
+        update(RAGDocument)
+        .where(RAGDocument.source_type == source_type,
+               RAGDocument.is_active.is_(True), ~still_exists)
+        .values(is_active=False, indexed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    run.documents_removed += removed.rowcount
 
 
 async def hybrid_search(
@@ -1840,11 +1950,14 @@ async def _collect_actor_intel(db: AsyncSession) -> list[SourceRecord]:
     return records
 
 
-async def _collect_iocs(db: AsyncSession) -> list[SourceRecord]:
+async def _collect_iocs(
+    db: AsyncSession, source_ids: Sequence[int] | None = None
+) -> list[SourceRecord]:
     rows = list(
         (
             await db.execute(
                 select(IOCIndicator)
+                .where(IOCIndicator.id.in_(source_ids) if source_ids is not None else True)
                 .options(selectinload(IOCIndicator.actor_links))
                 .order_by(IOCIndicator.id)
             )
@@ -1950,11 +2063,14 @@ async def _collect_iocs(db: AsyncSession) -> list[SourceRecord]:
     return records
 
 
-async def _collect_cves(db: AsyncSession) -> list[SourceRecord]:
+async def _collect_cves(
+    db: AsyncSession, source_ids: Sequence[str] | None = None
+) -> list[SourceRecord]:
     rows = list(
         (
             await db.execute(
                 select(CVERecord)
+                .where(CVERecord.cve_id.in_(source_ids) if source_ids is not None else True)
                 .options(
                     selectinload(CVERecord.technique_links),
                     selectinload(CVERecord.ioc_links).selectinload(

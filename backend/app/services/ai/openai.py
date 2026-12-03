@@ -44,6 +44,17 @@ class OpenAIAdapter(LLMAdapter):
         )
         return resp.choices[0].message.content or ""
 
+    async def complete_text(self, system: str, user: str) -> str:
+        resp = await self._api_client.chat.completions.create(
+            model=self._model,
+            max_tokens=MAX_TOKENS,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+        )
+        return resp.choices[0].message.content or ""
+
     async def _stream_complete(self, system: str, user: str) -> AsyncIterator[str]:
         stream = await self._api_client.chat.completions.create(
             model=self._model,

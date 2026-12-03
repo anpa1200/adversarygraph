@@ -361,3 +361,22 @@ async def test_opencti_routes_commit_their_post_operation_audit(monkeypatch):
         service.assert_awaited_once()
         audit_event.assert_awaited_once()
         session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_actor_csv_exports_ids_and_inert_untrusted_cells(client, monkeypatch):
+    import csv
+    import io
+    from app.api.routes import ioc
+    async def actor_rows(*args, **kwargs):
+        return [{'id': 17, 'value': '192.0.2.17', 'type': 'ipv4',
+                 'description': '=HYPERLINK("https://example.com")', 'tags': ['lab'],
+                 'technique_ids': ['T1059.001'], 'additional_internal_key': 'ignored'}]
+    monkeypatch.setattr(ioc, 'actor_iocs', actor_rows)
+    response = await client.get('/api/ioc/actors/G0016/export.csv')
+    assert response.status_code == 200
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    assert rows[0]['id'] == '17'
+    assert rows[0]['value'] == '192.0.2.17'
+    assert rows[0]['description'].startswith("'=")
+    assert 'additional_internal_key' not in rows[0]

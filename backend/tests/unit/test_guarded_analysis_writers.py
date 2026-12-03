@@ -46,6 +46,12 @@ class _TaxonomySession:
 
 
 class _IOCTaxonomySession:
+    async def flush(self):
+        pass
+
+    def expunge(self, row):
+        pass
+
     def __init__(self, indicators):
         self.indicators = indicators
 
