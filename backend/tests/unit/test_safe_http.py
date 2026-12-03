@@ -258,7 +258,7 @@ def test_sync_https_retains_original_hostname_for_tls(monkeypatch):
 
     def wrap_socket(**kwargs):
         wrapped.update(kwargs)
-        return SimpleNamespace(socket=object(), is_verified=True)
+        return (object(), True)
 
     monkeypatch.setattr(safe_http.urllib3_connection, "_ssl_wrap_socket_and_match_hostname", wrap_socket)
 

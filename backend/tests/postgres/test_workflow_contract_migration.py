@@ -721,7 +721,115 @@ async def test_0004_downgrade_is_reversible_only_without_live_authority(contract
         database=contract_database,
     )
     try:
-        assert await connection.fetchval("SELECT version_num FROM alembic_version") == REQUIRED_SCHEMA_REVISION
+        # 0005 is independently reversible; 0004 is the revision whose
+        # downgrade refuses to weaken live workflow authority.
+        assert await connection.fetchval("SELECT version_num FROM alembic_version") == "20260824_0004"
         assert await connection.fetchval("SELECT to_regprocedure('ag_workflow_contract_valid(uuid)')") is not None
     finally:
         await connection.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing_install", [False, True])
+async def test_investigation_migration_round_trip(contract_database, existing_install):
+    # The isolated PostgreSQL suite does not load the parent API fixtures.
+    # Register the same complete model set as real application startup.
+    from importlib import import_module
+    import_module("main")
+    from app.core.database import Base, startup_managed_tables
+    _run_alembic(contract_database, "upgrade", "20260824_0004")
+    dynamic_engine = create_async_engine(_database_url(contract_database))
+    try:
+        if existing_install:
+            async with dynamic_engine.begin() as connection:
+                await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+                await connection.run_sync(lambda conn: Base.metadata.create_all(conn, tables=startup_managed_tables()))
+                await connection.execute(text("ALTER TABLE analysis_results DROP COLUMN investigation"))
+        _run_alembic(contract_database, "upgrade", "head")
+        _run_alembic(contract_database, "downgrade", "20260824_0004")
+        _run_alembic(contract_database, "upgrade", "head")
+        async with dynamic_engine.begin() as connection:
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await connection.run_sync(lambda conn: Base.metadata.create_all(conn, tables=startup_managed_tables()))
+            columns = (await connection.execute(text(
+                "SELECT is_nullable, column_default FROM information_schema.columns "
+                "WHERE table_name='analysis_results' AND column_name='investigation'"
+            ))).one()
+            assert columns.is_nullable == "NO"
+            assert "{}" in columns.column_default
+            assert await connection.scalar(text("SELECT version_num FROM alembic_version")) == REQUIRED_SCHEMA_REVISION
+    finally:
+        await dynamic_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_report_collection_batches_context_and_refreshes_changed_sources(contract_database):
+    from sqlalchemy import event
+    from app.api.routes.analyze import report_collection
+    from app.core.database import Base, startup_managed_tables
+    from app.models.analysis import AnalysisResult, AnalysisSession
+    from app.models.attack import AptGroup, AttackVersion
+    from app.models.ioc import IOCIndicator, IOCSource
+    from app.models.operations import ReportIntake
+    from app.services.auth import TeamUser
+
+    _run_alembic(contract_database, "upgrade", "head")
+    dynamic_engine = create_async_engine(_database_url(contract_database))
+    sessions = async_sessionmaker(dynamic_engine, expire_on_commit=False)
+    statements = []
+
+    def count_statements(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(dynamic_engine.sync_engine, "before_cursor_execute", count_statements)
+    ids = [uuid4() for _ in range(100)]
+    try:
+        async with dynamic_engine.begin() as connection:
+            await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+            await connection.run_sync(lambda conn: Base.metadata.create_all(conn, tables=startup_managed_tables()))
+        async with sessions() as db:
+            version = AttackVersion(domain="enterprise-attack", version="test")
+            db.add(version)
+            db.add(IOCSource(source_id="collection-test", label="Test", kind="report"))
+            await db.flush()
+            db.add(AptGroup(attack_id="G0001", stix_id="intrusion-set--test", name="Test Group",
+                            domain="enterprise-attack", version_id=version.id))
+            db.add(IOCIndicator(value="203.0.113.25", indicator_type="ipv4", source_id="collection-test"))
+            for sid in ids:
+                db.add(AnalysisSession(id=sid, status="completed", name="Collection regression", input_type="text",
+                                       llm_provider="local", source_text="Observed 198.51.100.42"))
+            await db.flush()
+            for sid in ids:
+                db.add(AnalysisResult(session_id=sid, summary="Evidence", investigation={"unneeded": "x" * 1000}))
+                db.add(ReportIntake(analysis_session_id=sid, title="Current", actor_ids=["G0001"],
+                                    analyst_notes='{"ioc_source_id": "collection-test"}'))
+            await db.commit()
+        counts = []
+        for limit in (10, 100):
+            async with sessions() as db:
+                statements.clear()
+                result = await report_collection(db=db, limit=limit, offset=0, _=TeamUser(name="test", roles=["admin"]))
+                counts.append(len(statements))
+                assert len(result.items) == limit
+                assert all(any(tag.label == "Test Group" for tag in item.tags["threat_actors"]) for item in result.items)
+                assert all(any(tag.value == "203.0.113.25" for tag in item.tags["iocs"]) for item in result.items)
+                assert not any("analysis_results.investigation" in sql for sql in statements)
+        assert counts[0] == counts[1]
+        assert counts[1] <= 7
+        async with sessions() as db:
+            source = await db.get(AnalysisSession, ids[0])
+            source.source_text = "Changed evidence 198.51.100.43"
+            db.add(ReportIntake(analysis_session_id=ids[0], title="Replacement", status="draft",
+                               url="https://example.org/replacement", updated_at=datetime.now(timezone.utc) + timedelta(seconds=1)))
+            await db.commit()
+        async with sessions() as db:
+            result = await report_collection(db=db, limit=100, offset=0, _=TeamUser(name="test", roles=["admin"]))
+            item = next(item for item in result.items if item.session_id == str(ids[0]))
+            assert item.source_url == "https://example.org/replacement"
+            assert item.status == "draft"
+            values = {tag.value for tag in item.tags["iocs"]}
+            assert "198.51.100.43" in values
+            assert "198.51.100.42" not in values
+            assert "203.0.113.25" not in values
+    finally:
+        await dynamic_engine.dispose()

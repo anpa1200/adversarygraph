@@ -18,7 +18,7 @@ from app.core.database import get_session
 from app.core.safe_http import read_upload_limited, require_body_size
 from app.models.ioc import IOCInvestigationSession
 from app.services.auth import TeamUser, audit, current_user, require_permission
-from app.services.file_parser import extract_text
+from app.api.document_parsing import parse_document
 from app.services.ioc_extractor import extract_iocs_from_text
 from app.services.ioc_intel import (
     IOCImportItem,
@@ -266,6 +266,7 @@ class ReportIOCImportOut(BaseModel):
     preview: list[ReportIOCPreviewOut]
     candidate_only: bool = True
     review_path: str = "/reports-research"
+    extraction: dict = Field(default_factory=dict)
 
 
 class IOCCountsOut(BaseModel):
@@ -1014,7 +1015,8 @@ async def preview_iocs_from_report(
     if not content:
         raise HTTPException(400, "Uploaded report is empty")
     try:
-        text = extract_text(content, file.filename or "report.txt")
+        parsed_document = await parse_document(content, file.filename or "report.txt")
+        text = parsed_document.text
         report_techniques = sorted({match.upper() for match in re.findall(r"\bT\d{4}(?:\.\d{3})?\b", text, flags=re.I)})
         items = extract_iocs_from_text(
             text,
@@ -1076,7 +1078,10 @@ async def preview_iocs_from_report(
             "preview": preview,
             "candidate_only": True,
             "review_path": "/reports-research",
+            "extraction": parsed_document.metadata(),
         }
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error("Report IOC extraction failed: %s", exc, exc_info=True)
         raise HTTPException(400, "Operation failed. See server logs.") from exc

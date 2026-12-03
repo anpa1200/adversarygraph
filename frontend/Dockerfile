@@ -16,6 +16,7 @@ RUN apk upgrade --no-cache
 
 ENV API_UPSTREAM=api:8000
 ENV RATE_LIMIT_PROXY_SECRET=""
+ENV NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 
 COPY --from=builder /app/dist /usr/share/nginx/html
 

@@ -53,7 +53,7 @@ export function SaveLayerModal({ techniqueIds, domain, onClose, onSaved }: Props
         )}
 
         {save.isError && (
-          <p className="text-xs text-red-400 mb-3">Save failed — try again.</p>
+          <p className="text-xs text-red-400 mb-3">The save result is unknown. Check saved layers before trying again.</p>
         )}
 
         <div className="flex gap-2 justify-end">

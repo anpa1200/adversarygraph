@@ -7,6 +7,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 WORKDIR /app
 
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends tshark ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 

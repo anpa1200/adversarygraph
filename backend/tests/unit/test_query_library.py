@@ -76,3 +76,11 @@ def test_ioc_builder_rejects_empty_and_unknown_language():
         build_ioc_query([], "sigma")
     with pytest.raises(ValueError, match="Unsupported"):
         build_ioc_query([{"value": "example.org"}], "made-up")
+
+
+@pytest.mark.parametrize("language", SUPPORTED_LANGUAGES)
+@pytest.mark.parametrize("value,stored_type", [("203.0.113.7", "ipv4"), ("2001:db8::7", "ipv6")])
+def test_stored_ip_types_use_same_fields_as_detected_addresses(language, value, stored_type):
+    stored = build_ioc_query([{"value": value, "type": stored_type}], language)
+    detected = build_ioc_query([{"value": value}], language)
+    assert stored == detected

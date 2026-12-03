@@ -22,7 +22,7 @@ The checked-out source is the `v8.0.0-beta.1` manual-testing pre-release;
 
 Historical release evidence does not validate this source. The beta remains a
 pre-release until the protected `v8.0.0-beta.1` tag workflow publishes and
-verifies the nine-image family and attached `adversarygraph-images.env`.
+verifies the eleven-image family and attached `adversarygraph-images.env`.
 Automated publication does not complete the manual matrix in
 [`release-readiness-v8.md`](release-readiness-v8.md) or authorize a stable
 claim.
@@ -44,7 +44,7 @@ handling policy.
 | Report Review Gate | Implemented in v8 beta source; manual acceptance pending | five deterministic gates, versioned source/analysis fingerprints, source-bound claim decisions, two-person approval, immutable promotion manifests, and append-only revocation |
 | Evidence binding | Implemented for Report Review Gate; broader analyst workflows retain their documented limits | exact stored text offsets or acquisition metadata for accepted report claims; model prose alone is rejected |
 | Durable research workflow | Implemented in v8 beta source; manual recovery testing pending | immutable project revisions, workflow/stage/attempt authority, transactional outbox, broker receipts, bounded Celery publisher/recovery tasks |
-| Migration authority | Implemented for research/workflow/outbox domain; legacy migration remains partial | Alembic 0001-0004, exact-head startup gate, physical fingerprint, Compose migration service, Helm migration hooks/init gates |
+| Migration authority | Implemented for research/workflow/outbox domain; legacy migration remains partial | Alembic 0001-0005, exact-head startup gate, physical fingerprint, Compose migration service, Helm migration hooks/init gates |
 | Security model | Implemented | `docs/security-model.md` |
 | Limitations | Implemented | `docs/limitations.md` |
 | Demo data and sample outputs | Implemented | `demo/`, `docs/sample-outputs/` |
@@ -70,9 +70,9 @@ handling policy.
 | Sizing guide | Implemented | `docs/deployment-sizing.md` |
 | Backup/restore scripts | Implemented | checksummed, archive-validated backup and writer-stopped restore in `scripts/backup.sh`, `scripts/restore.sh` |
 | Request-size controls | Implemented with deployment requirement | bounded structured models and file handlers plus route-specific Nginx decoded-body limits; the API must remain behind that edge because `Content-Length` alone does not cover chunked bodies |
-| Fresh image scan/publish path | Inherited from v7; beta tag-workflow evidence required | strict local builds scan nine custom images, including scanner MCP and the PCAP analyzer, plus the three pinned third-party stack images; the tag workflow must load and scan nine versioned images before pushing those same local images |
-| Immutable Compose deployment | Implemented; beta artifacts pending | production preflight requires all nine custom registry images by digest and `make prod` uses `--no-build` |
-| Helm image digests | Implemented; beta artifacts and operator input required | PostgreSQL and Redis evaluation defaults are digest-pinned; backend/frontend/MalwareGraph/scanner MCP/PCAP analyzer carry human-readable defaults with empty digest fields. Production replaces PostgreSQL and supplies reviewed digests for every enabled custom component from one successful matching tag workflow. |
+| Fresh image scan/publish path | Inherited from v7; beta tag-workflow evidence required | strict local builds scan eleven custom images, including scanner MCP and the PCAP analyzer, plus the pinned BusyBox tools image; the tag workflow must load and scan eleven versioned images before pushing those same local images |
+| Immutable Compose deployment | Implemented; beta artifacts pending | production preflight requires all eleven custom registry images by digest and `make prod` uses `--no-build` |
+| Helm image digests | Implemented; beta artifacts and operator input required | The upstream PostgreSQL evaluation default is digest-pinned; Redis/backend/frontend/MalwareGraph/scanner MCP/PCAP analyzer carry human-readable defaults with empty digest fields. Production replaces PostgreSQL and supplies reviewed digests for every enabled custom component from one successful matching tag workflow. |
 | Upgrade guide | Implemented | `docs/upgrade-guide.md` |
 | PostgreSQL full-text and pgvector | Implemented in v6.5 source | checksum-pinned pgvector build, extension/version smoke, generated `tsvector`, GIN, HNSW, and cosine-query CI checks |
 | Unified RAG corpus | Implemented in v6.5 source | normalized allowlisted source adapters, idempotent scheduled reconciliation, advisory locking, stale-run redispatch, status/history API, tombstone and assistance retention |
@@ -189,7 +189,7 @@ that exact candidate without rebuilding. It serializes release jobs, verifies
 that each anonymously readable public manifest contains the scanned image ID,
 and attaches the verified immutable digest set as
 `adversarygraph-images.env`. Shared `latest` tags are not advanced because the
-nine-image family cannot be updated atomically. The workflow refuses to
+eleven-image family cannot be updated atomically. The workflow refuses to
 modify a published GitHub release. It resumes a draft only when the title,
 notes, and sole manifest asset exactly match the regenerated release; otherwise
 it stops for explicit review. The workflow currently publishes Linux/AMD64
@@ -204,16 +204,16 @@ A successful run for the exact beta tag is required evidence; the workflow in
 this source is not evidence for a historical artifact or for a future stable
 release.
 
-For Helm deployments, operators supply reviewed registry digests for the
-PostgreSQL, backend, frontend, and MalwareGraph release images. Redis and an
-upstream PostgreSQL compatibility image have pinned evaluation defaults, but
-the latter is not the remediated release artifact and is not acceptable for the
-strict production gate. Production values must replace both its repository and
-digest with `adversarygraph-postgres` values from the exact release manifest.
-The backend, frontend, and MalwareGraph digest fields are empty by default
+For Helm deployments, operators supply reviewed registry digests for all seven
+release components: PostgreSQL, Redis, backend, frontend, MalwareGraph,
+scanner MCP, and the PCAP analyzer. The upstream PostgreSQL compatibility image
+has a pinned evaluation default, but it is not the remediated release artifact
+and is not acceptable for the strict production gate. Replace both its
+repository and digest with `adversarygraph-postgres` values from the exact
+release manifest. The other component digest fields are empty by default
 because the chart cannot determine an unpublished registry artifact. Resolve
-all four release images after publication and record their provenance before
-rollout. The anomaly documentation builder does not replace packages or source
+these images after publication and record their provenance before rollout.
+The anomaly documentation builder does not replace packages or source
 after deployment when `ATLAS_SYNC_INTERVAL=0`, which the production preflight
 requires; publish reviewed Atlas changes through a new scanned image.
 

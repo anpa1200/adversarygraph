@@ -126,3 +126,33 @@ def test_cleanup_removes_expired_client_keys():
 
     assert ("198.51.100.20", "/api/auth/login") not in rate_limit._windows
     assert ("198.51.100.21", "/api/auth/login") in rate_limit._windows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["/api/export/analysis/session", "/api/export/layer/layer-id"])
+async def test_export_reads_and_writes_share_one_budget(path):
+    middleware = rate_limit.RateLimitMiddleware(lambda *_args: None)
+
+    async def call_next(_request):
+        return JSONResponse({"ok": True})
+
+    responses = []
+    for method in ["GET", "POST"] * 6:
+        request = _request(path)
+        request.scope["method"] = method
+        responses.append(await middleware.dispatch(request, call_next))
+    assert [r.status_code for r in responses] == [200] * 10 + [429] * 2
+
+
+@pytest.mark.asyncio
+async def test_ordinary_reads_are_not_charged_to_write_budget():
+    middleware = rate_limit.RateLimitMiddleware(lambda *_args: None)
+
+    async def call_next(_request):
+        return JSONResponse({"ok": True})
+
+    for _ in range(20):
+        request = _request("/api/analyze/sessions")
+        request.scope["method"] = "GET"
+        assert (await middleware.dispatch(request, call_next)).status_code == 200
+    assert not rate_limit._windows

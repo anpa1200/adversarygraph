@@ -312,7 +312,10 @@ def build_ioc_query(observables: list[dict], language: str, *, title: str = "IOC
         value = str(item.get("value") or "").strip()[:2000]
         if not value:
             continue
-        kind = str(item.get("type") or detect_ioc_type(value)).lower()
+        kind = str(item.get("type") or detect_ioc_type(value)).strip().lower()
+        # Persisted IOC records use ipv4/ipv6; query field maps use the shared
+        # IP category for both address families.
+        kind = {"ipv4": "ip", "ipv6": "ip"}.get(kind, kind)
         clean.append({"value": value, "type": kind})
     clean = list({(item["type"], item["value"]): item for item in clean}.values())
     if not clean:

@@ -198,3 +198,13 @@ def test_largest_article_is_selected_instead_of_combining_unrelated_article_card
     <article><p>Another unrelated teaser</p></article></main></body></html>''', 'https://vendor.example/report')
     assert 'Real incident' in parsed['text']
     assert 'teaser' not in parsed['text']
+
+
+def test_partial_document_coverage_survives_deep_investigation_provenance():
+    from app.api.routes.analyze import _new_source_provenance, _source_extraction_note
+    receipt = _new_source_provenance("evidence", source_kind="file", extraction={
+        "truncated": True, "limits": ["page_limit"], "pages_processed": 100, "pages_total": 600,
+    })
+    assert "100 of 600 pages" in _source_extraction_note(receipt)
+    assert "Only extracted content" in _source_extraction_note({"submitted_source": receipt})
+    assert _source_extraction_note(_new_source_provenance("complete", source_kind="text")) == ""

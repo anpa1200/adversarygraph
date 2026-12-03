@@ -15,6 +15,7 @@ import re
 import uuid
 import ipaddress
 from dataclasses import asdict
+from functools import lru_cache
 from datetime import datetime, timezone
 from html import unescape
 from html.parser import HTMLParser
@@ -27,6 +28,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete as sql_delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.attributes import flag_modified
+from sqlalchemy.orm import load_only
+from app.services.report_collection import collection_context
 
 from app.core.database import get_session
 from app.core.config import settings
@@ -39,7 +42,7 @@ from app.models.report_review import ReportPromotion
 from app.services.ai.base import ExtractionResult, bind_evidence_spans, technique_to_record
 from app.services.ai.factory import get_adapter
 from app.services.auth import TeamUser, audit, current_user, has_permission, require_permission
-from app.services.file_parser import extract_text
+from app.api.document_parsing import parse_document
 from app.services.ioc_extractor import extract_iocs_from_text
 from app.services.report_promotion import promotion_allows
 from app.services.report_promotion_effects import withdraw_report_promotion
@@ -118,6 +121,7 @@ def _new_source_provenance(
     filename: str | None = None,
     content_sha256: str = "",
     content_size_bytes: int | None = None,
+    extraction: dict | None = None,
 ) -> dict[str, Any]:
     """Create the immutable acquisition receipt used by deterministic review."""
 
@@ -130,6 +134,8 @@ def _new_source_provenance(
         "extracted_text_chars": len(source_text),
         "superseded": False,
     }
+    if extraction is not None:
+        acquisition["extraction"] = extraction
     if content_sha256:
         acquisition["content_sha256"] = content_sha256
     if content_size_bytes is not None:
@@ -139,6 +145,20 @@ def _new_source_provenance(
         "source_kind": source_kind,
         "acquisition": acquisition,
     }
+
+
+def _source_extraction_note(provenance: dict | None) -> str:
+    current = provenance or {}
+    for _ in range(5):
+        acquisition = current.get("acquisition") or {}
+        extraction = acquisition.get("extraction") or {}
+        if extraction.get("truncated"):
+            pages = ""
+            if extraction.get("pages_total") is not None:
+                pages = f" {extraction.get('pages_processed', 0)} of {extraction['pages_total']} pages were extracted."
+            return "Partial document extraction: a page or text limit was reached." + pages + " Only extracted content was analyzed."
+        current = current.get("submitted_source") or {}
+    return ""
 
 
 def _supersede_session_acquisition(
@@ -275,6 +295,7 @@ class AptMatch(BaseModel):
 
 
 class AnalysisOut(BaseModel):
+    source_note: str = ""
     session_id: str
     provider: str
     model: str
@@ -491,6 +512,7 @@ async def analyze(
             filename=filename,
             content_sha256=str(acquisition.get("content_sha256") or ""),
             content_size_bytes=acquisition.get("content_size_bytes"),
+            extraction=acquisition.get("extraction"),
         ),
     )
     session.add(db_session)
@@ -512,7 +534,7 @@ async def analyze(
         _log_failure("Analysis failed", exc)
         raise HTTPException(500, "Operation failed. See server logs.") from exc
 
-    return _build_out(session_id, adapter.provider, adapter.model, result, apt_matches)
+    return _build_out(session_id, adapter.provider, adapter.model, result, apt_matches, source_note=_source_extraction_note(db_session.source_provenance))
 
 
 # ── Source-backed CTI investigation ──────────────────────────────────────────
@@ -553,6 +575,7 @@ async def investigate_stream(
             body[:_MAX_STORED_REPORT_TEXT], source_kind=acquisition["source_kind"], filename=filename,
             content_sha256=str(acquisition.get("content_sha256") or ""),
             content_size_bytes=acquisition.get("content_size_bytes"),
+            extraction=acquisition.get("extraction"),
         ),
     )
     db.add(record)
@@ -612,7 +635,7 @@ async def investigate_stream(
                     "indicator_candidates": len(candidates), "status": investigation.data["status"],
                 })
                 await fresh.commit()
-                output = _build_out(str(sid), adapter.provider, adapter.model, result, matches)
+                output = _build_out(str(sid), adapter.provider, adapter.model, result, matches, source_note=_source_extraction_note(stored.source_provenance))
                 output.investigation = investigation.data
                 await queue.put({"type": "result", "data": output.model_dump()})
         except asyncio.CancelledError:
@@ -707,6 +730,7 @@ async def analyze_stream(
             filename=filename,
             content_sha256=str(acquisition.get("content_sha256") or ""),
             content_size_bytes=acquisition.get("content_size_bytes"),
+            extraction=acquisition.get("extraction"),
         ),
     )
 
@@ -748,7 +772,7 @@ async def analyze_stream(
                 else:
                     apt_matches = []
 
-            out = _build_out(session_id, adapter.provider, adapter.model, result, apt_matches)
+            out = _build_out(session_id, adapter.provider, adapter.model, result, apt_matches, source_note=_source_extraction_note(db_session.source_provenance))
             yield _sse({"type": "result", "data": out.model_dump()})
 
         except Exception as exc:
@@ -859,6 +883,7 @@ async def store_research(
             filename=filename,
             content_sha256=str(acquisition.get("content_sha256") or ""),
             content_size_bytes=acquisition.get("content_size_bytes"),
+            extraction=acquisition.get("extraction"),
         ),
     )
     session.add(db_session)
@@ -938,6 +963,7 @@ async def ingest_research_url(
             filename=source_url,
             content_sha256=str(retrieval_metadata.get("content_sha256") or ""),
             content_size_bytes=len(fetched.source_text.encode("utf-8")),
+            extraction=fetched.metadata.get("extraction"),
         ),
     )
     session.add(db_session)
@@ -1102,6 +1128,14 @@ async def report_collection(
     ) or 0)
     rows = await db.execute(
         select(AnalysisSession, AnalysisResult)
+        .options(
+            load_only(AnalysisSession.id, AnalysisSession.status, AnalysisSession.name,
+                      AnalysisSession.input_type, AnalysisSession.filename, AnalysisSession.llm_provider,
+                      AnalysisSession.model, AnalysisSession.domain, AnalysisSession.tlp,
+                      AnalysisSession.source_text, AnalysisSession.created_at, AnalysisSession.updated_at),
+            load_only(AnalysisResult.id, AnalysisResult.session_id, AnalysisResult.extracted_techniques,
+                      AnalysisResult.apt_matches, AnalysisResult.summary, AnalysisResult.raw_response),
+        )
         .join(AnalysisResult, AnalysisResult.session_id == AnalysisSession.id)
         .where(AnalysisSession.status == "completed")
         .order_by(AnalysisSession.created_at.desc())
@@ -1110,16 +1144,20 @@ async def report_collection(
     )
     pairs = rows.all()
     review_summaries = await collection_summaries(db, [sess.id for sess, _ in pairs])
+    intakes, groups, indicators = await collection_context(db, pairs)
     items: list[ReportCollectionItem] = []
     for sess, res in pairs:
-        intake = await _find_report_intake_for_session(db, str(sess.id))
+        intake = intakes.get(sess.id)
         source_text = (sess.source_text or "").strip()
         source_text_available = bool(source_text)
         if not source_text:
             source_text = _fallback_report_text(sess, res, intake)
         techniques = [TechniqueHit(**item) for item in res.extracted_techniques]
         apt_matches = [AptMatch(**item) for item in res.apt_matches]
-        entities = await _linked_report_entities(db, sess, res, intake, source_text, techniques, apt_matches)
+        entities = await _linked_report_entities(
+            db, sess, res, intake, source_text, techniques, apt_matches,
+            group_lookup=groups.get(sess.domain, {}), indicators_by_source=indicators,
+        )
         tags = _report_collection_tags(sess, res, intake, source_text, entities)
         safe_filename = _redact_url_secrets(sess.filename or "", limit=500) if sess.input_type == "url" else (sess.filename or "")
         review_summary = review_summaries.get(str(sess.id))
@@ -1221,7 +1259,7 @@ async def linked_report(
     intake = await _find_report_intake_for_session(db, session_id)
     source_text = (sess.source_text or "").strip()
     source_text_available = bool(source_text)
-    source_note = ""
+    source_note = _source_extraction_note(sess.source_provenance)
     if not source_text:
         source_text = _fallback_report_text(sess, res, intake)
         source_note = "Original report text was not stored for this older analysis; showing stored summary and report metadata."
@@ -1433,7 +1471,7 @@ async def reparse_linked_report(
         _log_failure("Report reparse failed", exc)
         raise HTTPException(500, "Operation failed. See server logs.") from exc
 
-    return _build_out(session_id, adapter.provider, adapter.model, result, apt_matches)
+    return _build_out(session_id, adapter.provider, adapter.model, result, apt_matches, source_note=_source_extraction_note(sess.source_provenance))
 
 
 # ── Delete a stored session ───────────────────────────────────────────────────
@@ -1568,6 +1606,7 @@ async def get_result(
         session_id=session_id,
         provider=db_session.llm_provider,
         model=db_session.model,
+        source_note=_source_extraction_note(db_session.source_provenance),
         summary=res.summary,
         techniques=techniques,
         apt_matches=apt_matches,
@@ -1729,7 +1768,8 @@ async def _fetch_report_url(url: str) -> UrlReportFetch:
     }
 
     if content_type == "application/pdf" or filename.lower().endswith(".pdf"):
-        text = extract_text(content, filename if filename.lower().endswith(".pdf") else "remote-report.pdf")
+        parsed_document = await parse_document(content, filename if filename.lower().endswith(".pdf") else "remote-report.pdf")
+        text = parsed_document.text
         return UrlReportFetch(
             title=filename or final_url,
             source_url=final_url,
@@ -1738,6 +1778,7 @@ async def _fetch_report_url(url: str) -> UrlReportFetch:
             report_images=[],
             metadata={
                 "parser": "pdf-text",
+                "extraction": parsed_document.metadata(),
                 "publisher": _publisher_from_url(final_url),
                 **fetch_metadata,
                 "extracted_text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
@@ -1766,7 +1807,8 @@ async def _fetch_report_url(url: str) -> UrlReportFetch:
             },
         )
 
-    text = extract_text(content, filename or "remote-report.txt")
+    parsed_document = await parse_document(content, filename or "remote-report.txt")
+    text = parsed_document.text
     return UrlReportFetch(
         title=filename or final_url,
         source_url=final_url,
@@ -1775,6 +1817,7 @@ async def _fetch_report_url(url: str) -> UrlReportFetch:
         report_images=[],
         metadata={
             "parser": "plain-text",
+            "extraction": parsed_document.metadata(),
             "publisher": _publisher_from_url(final_url),
             **fetch_metadata,
             "extracted_text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
@@ -2370,6 +2413,20 @@ def _extract_infrastructure_tags(text: str) -> list[str]:
     return [label for label, pattern in infrastructure_patterns.items() if re.search(pattern, text, re.IGNORECASE)]
 
 
+@lru_cache(maxsize=64)
+def _cached_report_source_iocs(source_text: str) -> tuple:
+    # Content-keyed: source edits invalidate naturally. Intake, review, and IOC
+    # source state are always fetched fresh and never enter this cache.
+    return tuple(extract_iocs_from_text(source_text, source_id="linked-report-preview", confidence=70)[:300])
+
+
+def _report_source_iocs(source_text: str) -> tuple:
+    if len(source_text) <= 120_000:
+        return _cached_report_source_iocs(source_text)
+    # Do not retain oversized legacy sources in the bounded preview cache.
+    return tuple(extract_iocs_from_text(source_text, source_id="linked-report-preview", confidence=70)[:300])
+
+
 async def _linked_report_entities(
     db: AsyncSession,
     sess: AnalysisSession,
@@ -2378,6 +2435,9 @@ async def _linked_report_entities(
     source_text: str,
     techniques: list[TechniqueHit],
     apt_matches: list[AptMatch],
+    *,
+    group_lookup: dict[str, AptGroup] | None = None,
+    indicators_by_source: dict[str, list[IOCIndicator]] | None = None,
 ) -> list[LinkedReportEntity]:
     entities: list[LinkedReportEntity] = []
 
@@ -2413,13 +2473,14 @@ async def _linked_report_entities(
     if intake:
         group_ids.update(str(item) for item in (intake.actor_ids or []) if str(item).startswith("G"))
     if group_ids:
-        group_rows = await db.execute(
-            select(AptGroup).where(
-                AptGroup.domain == sess.domain,
-                AptGroup.attack_id.in_(sorted(group_ids)),
+        if group_lookup is None:
+            group_rows = await db.execute(
+                select(AptGroup).where(
+                    AptGroup.domain == sess.domain,
+                    AptGroup.attack_id.in_(sorted(group_ids)),
+                )
             )
-        )
-        group_lookup = {group.attack_id: group for group in group_rows.scalars().all()}
+            group_lookup = {group.attack_id: group for group in group_rows.scalars().all()}
         for group_id in sorted(group_ids):
             group = group_lookup.get(group_id)
             match = next((item for item in apt_matches if item.group_attack_id == group_id), None)
@@ -2454,7 +2515,8 @@ async def _linked_report_entities(
             metadata={"source": "source-text"},
         ))
 
-    for item in extract_iocs_from_text(source_text, source_id="linked-report-preview", confidence=70)[:300]:
+    source_iocs = await asyncio.to_thread(_report_source_iocs, source_text)
+    for item in source_iocs:
         entities.append(LinkedReportEntity(
             type="ioc",
             id=item.value,
@@ -2490,13 +2552,17 @@ async def _linked_report_entities(
         notes = _safe_json_obj(intake.analyst_notes)
         ioc_source_id = str(notes.get("ioc_source_id") or "").strip()
         if ioc_source_id:
-            rows = await db.execute(
-                select(IOCIndicator)
-                .where(IOCIndicator.source_id == ioc_source_id)
-                .order_by(IOCIndicator.id.asc())
-                .limit(300)
-            )
-            for indicator in rows.scalars().all():
+            if indicators_by_source is None:
+                rows = await db.execute(
+                    select(IOCIndicator)
+                    .where(IOCIndicator.source_id == ioc_source_id)
+                    .order_by(IOCIndicator.id.asc())
+                    .limit(300)
+                )
+                indicators = rows.scalars().all()
+            else:
+                indicators = indicators_by_source.get(ioc_source_id, [])
+            for indicator in indicators:
                 entities.append(LinkedReportEntity(
                     type="ioc",
                     id=str(indicator.id),
@@ -2568,13 +2634,15 @@ async def _read_input(
                 raise HTTPException(413, "File exceeds 50 MB limit")
             chunks.append(chunk)
         raw = b"".join(chunks)
+        parsed_document = await parse_document(raw, file.filename or "upload")
         return (
-            extract_text(raw, file.filename or "upload"),
+            parsed_document.text,
             file.filename,
             {
                 "source_kind": "file",
                 "content_sha256": hashlib.sha256(raw).hexdigest(),
                 "content_size_bytes": total,
+                "extraction": parsed_document.metadata(),
             },
         )
     if text and text.strip():
@@ -2606,7 +2674,9 @@ async def _read_log_input(text: str | None, file: UploadFile | None) -> tuple[st
         name = file.filename or "upload"
         if name.lower().endswith((".pcap", ".pcapng", ".cap")):
             return _extract_strings(raw), name
-        return extract_text(raw, name), name
+        parsed_document = await parse_document(raw, name)
+        coverage = "\n[Partial document extraction: " + ", ".join(parsed_document.limits) + "]" if parsed_document.truncated else ""
+        return parsed_document.text + coverage, name
     if text and text.strip():
         clean_text = text.strip()
         if len(clean_text.encode("utf-8")) > MAX_UPLOAD_BYTES:
@@ -2870,9 +2940,12 @@ def _build_out(
     model: str,
     result: ExtractionResult,
     apt_matches: list[AptMatch],
+    *,
+    source_note: str = "",
 ) -> AnalysisOut:
     return AnalysisOut(
         session_id=session_id,
+        source_note=source_note,
         provider=provider,
         model=model,
         summary=result.summary,

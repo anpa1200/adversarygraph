@@ -37,6 +37,7 @@ services:
     pull_policy: missing
 
   redis:
+    pull_policy: missing
     restart: always
     read_only: true
     security_opt:
@@ -211,6 +212,7 @@ services:
     profiles: ["docs"]
 
   atlas-docs:
+    pull_policy: missing
     restart: unless-stopped
     profiles: ["docs"]
 

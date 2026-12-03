@@ -18,7 +18,8 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from app.core.config import settings
 
-# (max_requests, window_seconds) per exact path prefix (POST/non-GET only)
+# (max_requests, window_seconds) per path prefix. Export renders are limited
+# for reads as well as writes, using the same method-independent bucket.
 _LIMITS: dict[str, tuple[int, int]] = {
     "/api/auth/login":        (10, 60),
     "/api/analyze":           (10, 60),
@@ -104,14 +105,20 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     """Block requests that exceed the configured per-route rate limits."""
 
     async def dispatch(self, request: Request, call_next):
-        if request.method in {"GET", "HEAD", "OPTIONS"}:
+        path = request.url.path
+        export_render = any(
+            path == prefix or path.startswith(prefix + "/")
+            for prefix in ("/api/export/analysis", "/api/export/layer")
+        )
+        if request.method == "OPTIONS" or (
+            request.method in {"GET", "HEAD"} and not export_render
+        ):
             return await call_next(request)
 
-        path = request.url.path
         matched: tuple[int, int] | None = None
         matched_prefix = ""
         for prefix, limit in _LIMITS.items():
-            if path.startswith(prefix):
+            if path == prefix or path.startswith(prefix + "/"):
                 if len(prefix) > len(matched_prefix):
                     matched = limit
                     matched_prefix = prefix

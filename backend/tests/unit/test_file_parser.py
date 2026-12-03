@@ -104,3 +104,90 @@ def test_unknown_extension_falls_back_to_text():
     content = "Some text content.".encode("utf-8")
     result = extract_text(content, "file.log")
     assert "Some text content" in result
+
+
+@pytest.mark.asyncio
+async def test_isolated_pdf_records_page_coverage():
+    import fitz
+    from app.services.file_parser import MAX_PAGES, extract_document
+    with fitz.open() as doc:
+        for _ in range(MAX_PAGES + 5):
+            doc.new_page().insert_text((50, 100), "Source evidence.")
+        content = doc.tobytes()
+    result = await extract_document(content, "bounded.pdf")
+    assert result.truncated
+    assert result.limits == ["page_limit"]
+    assert result.pages_processed == MAX_PAGES
+    assert result.pages_total == MAX_PAGES + 5
+    assert result.text.count("Source evidence.") == MAX_PAGES
+
+
+@pytest.mark.asyncio
+async def test_parser_timeout_keeps_loop_responsive_and_reaps_child(monkeypatch):
+    import asyncio
+    import sys
+    from app.services import file_parser
+    spawn = asyncio.create_subprocess_exec
+    children = []
+
+    async def slow_worker(*args, **kwargs):
+        child = await spawn(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(file_parser.asyncio, "create_subprocess_exec", slow_worker)
+    monkeypatch.setattr(file_parser, "MAX_PARSE_SECONDS", 0.15)
+    task = asyncio.create_task(file_parser.extract_document(b"test", "report.pdf"))
+    ticks = 0
+    while not task.done():
+        await asyncio.sleep(0.01)
+        ticks += 1
+    with pytest.raises(RuntimeError, match="time limit"):
+        await task
+    assert ticks >= 5
+    assert children[0].returncode is not None
+    assert file_parser._active_parsers == 0
+
+
+@pytest.mark.asyncio
+async def test_cancelled_parser_is_reaped_and_capacity_is_released(monkeypatch):
+    import asyncio
+    import sys
+    from app.services import file_parser
+    spawn = asyncio.create_subprocess_exec
+    ready = asyncio.Event()
+    children = []
+
+    async def slow_worker(*args, **kwargs):
+        child = await spawn(sys.executable, "-c", "import time; time.sleep(30)", **kwargs)
+        children.append(child)
+        ready.set()
+        return child
+
+    monkeypatch.setattr(file_parser.asyncio, "create_subprocess_exec", slow_worker)
+    monkeypatch.setattr(file_parser, "_MAX_ACTIVE_PARSERS", 1)
+    task = asyncio.create_task(file_parser.extract_document(b"test", "report.pdf"))
+    await ready.wait()
+    with pytest.raises(file_parser.DocumentParserBusy):
+        await file_parser.extract_document(b"next", "next.pdf")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert children[0].returncode is not None
+    assert file_parser._active_parsers == 0
+
+
+def test_character_budget_stops_requesting_more_parts():
+    from app.services.file_parser import MAX_CHARS, _collect
+    consumed = []
+
+    def parts():
+        consumed.append(1)
+        yield "a" * (MAX_CHARS + 1)
+        consumed.append(2)
+        yield "must not be extracted"
+
+    result = _collect(parts())
+    assert len(result.text) == MAX_CHARS
+    assert result.limits == ["character_limit"]
+    assert consumed == [1]

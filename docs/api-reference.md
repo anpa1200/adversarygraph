@@ -4,7 +4,7 @@
 
 - Version: **8.0.0-beta.1**
 - Modules: **31**
-Operations: **358**
+Operations: **359**
 
 Interactive contracts are available from a running deployment at `/docs`,
 `/redoc`, and `/openapi.json`. All platform operations use `/api`; protected
@@ -48,12 +48,13 @@ suite rather than by the live smoke command.
 
 ## Analysis
 
-15 operations.
+16 operations.
 
 | Method | Path | Operation | Success |
 |---|---|---|---|
 | `POST` | `/api/analyze` | Analyze | 200 |
 | `POST` | `/api/analyze/chat` | Chat | 200 |
+| `POST` | `/api/analyze/investigate/stream` | Investigate Stream | 200 |
 | `POST` | `/api/analyze/log-pcap` | Analyze Log Pcap | 200 |
 | `GET` | `/api/analyze/sessions` | List Sessions | 200 |
 | `GET` | `/api/analyze/sessions/collection` | Report Collection | 200 |

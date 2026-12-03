@@ -35,13 +35,17 @@ http.interceptors.response.use(
     const silentOn500 = ['/report', '/workflow-graph', '/logs'];
     const isSilent500 = error.response?.status === 500 && silentOn500.some(p => url.endsWith(p));
     const skipGlobalError = Boolean((error.config as { skipGlobalError?: boolean } | undefined)?.skipGlobalError);
+    const safeRead = ['get', 'head'].includes(String(error.config?.method || 'get').toLowerCase());
     if (typeof window !== 'undefined' && !skipGlobalError && !url.includes('/system/selftest') && !isSilent500) {
       window.dispatchEvent(new CustomEvent('adversarygraph:api-error', {
         detail: {
           message,
           status: error.response?.status,
           url,
-          retry: () => http.request(error.config),
+          mutation: !safeRead,
+          // A lost response does not prove that a write failed. Replaying it
+          // here also bypasses the originating screen's success handling.
+          retry: safeRead && error.config ? () => http.request(error.config) : undefined,
         },
       }));
     }
@@ -813,6 +817,7 @@ export interface CtiInvestigation {
 }
 
 export interface AnalysisResult {
+  source_note?: string;
   session_id: string;
   provider: string;
   model: string;

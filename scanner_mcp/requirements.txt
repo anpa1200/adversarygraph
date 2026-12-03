@@ -1,6 +1,6 @@
-mcp==1.28.1
+mcp==1.30.0
 httpx==0.28.1
-dnspython==2.8.0
+dnspython==2.9.2
 defusedxml==0.7.1
 pydantic==2.11.10
 pydantic-settings==2.7.0

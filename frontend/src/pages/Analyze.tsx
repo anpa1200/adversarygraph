@@ -1221,6 +1221,11 @@ function ResultsView({
             </button>
           </div>
         </div>
+        {displayResult.source_note && (
+          <div role="status" className="mb-3 rounded border border-amber-700 bg-amber-950/30 p-3 text-sm text-amber-200">
+            {displayResult.source_note}
+          </div>
+        )}
         <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_520px]">
           <section className="rounded-lg border border-gray-800 bg-gray-950/50 p-4">
             <div className="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Executive summary</div>

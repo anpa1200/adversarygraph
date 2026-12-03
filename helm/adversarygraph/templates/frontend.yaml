@@ -31,7 +31,7 @@ spec:
           imagePullPolicy: {{ .Values.global.imagePullPolicy }}
           env:
             - name: API_UPSTREAM
-              value: "{{ include "adversarygraph.fullname" . }}-api:{{ .Values.api.service.port }}"
+              value: "{{ include "adversarygraph.fullname" . }}-api.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}:{{ .Values.api.service.port }}"
             - name: RATE_LIMIT_PROXY_SECRET
               valueFrom:
                 secretKeyRef:

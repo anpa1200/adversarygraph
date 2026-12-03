@@ -444,7 +444,7 @@ def _iter_fields(root: Path, capture: Path, kind: str, display_filter: str, requ
                 if header is None:
                     header = values
                     continue
-                yield {key: value for key, value in zip(header, values) if key and value}
+                yield {key: value for key, value in zip(header, values, strict=False) if key and value}
             process.wait()
             if expired.is_set():
                 raise subprocess.TimeoutExpired(command, TOOL_TIMEOUT_SECONDS)
@@ -1245,7 +1245,7 @@ def _build_findings(source_sha256: str, events: dict[str, list[dict[str, Any]]])
         timestamps = sorted(value for event in group if (value := _float(event.get("timestamp_epoch"))) is not None)
         if len(timestamps) < 10 or statistics.median(body_lengths) < 1000:
             continue
-        deltas = [b - a for a, b in zip(timestamps, timestamps[1:]) if b > a]
+        deltas = [b - a for a, b in zip(timestamps, timestamps[1:], strict=False) if b > a]
         if len(deltas) < 9:
             continue
         median = statistics.median(deltas)
@@ -1284,7 +1284,7 @@ def _build_findings(source_sha256: str, events: dict[str, list[dict[str, Any]]])
             ))
         timestamps = sorted(value for event in group if (value := _float(event.get("timestamp_epoch"))) is not None)
         if len(timestamps) >= 6:
-            deltas = [b - a for a, b in zip(timestamps, timestamps[1:]) if b > a]
+            deltas = [b - a for a, b in zip(timestamps, timestamps[1:], strict=False) if b > a]
             if len(deltas) >= 5:
                 median = statistics.median(deltas)
                 deviations = [abs(value - median) for value in deltas]
@@ -1386,7 +1386,7 @@ def _context_findings(source_sha256: str, events: dict) -> list[dict]:
         regular_names = []
         for host in hosts:
             times = sorted(float(e["timestamp_epoch"]) for e in group if e["fields"].get("tls.handshake.extensions_server_name") == host)
-            deltas = [b-a for a,b in zip(times, times[1:]) if b-a > 0.1]
+            deltas = [b-a for a,b in zip(times, times[1:], strict=False) if b-a > 0.1]
             if len(deltas) >= 3:
                 median = statistics.median(deltas)
                 if median >= 2 and statistics.median(abs(d-median) for d in deltas) / median < .25:

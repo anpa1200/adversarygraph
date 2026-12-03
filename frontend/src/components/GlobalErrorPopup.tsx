@@ -6,6 +6,7 @@ interface ApiErrorDetail {
   message: string;
   status?: number;
   url?: string;
+  mutation?: boolean;
   retry?: () => Promise<unknown>;
 }
 
@@ -54,7 +55,7 @@ export function GlobalErrorPopup() {
       if (originalError.retry) {
         await originalError.retry();
         setPopupState('ok');
-        setError({ message: 'All correct.', status: 200, url: originalError.url });
+        setError({ message: 'The read request now succeeds. Refresh the view to load its results.', status: 200, url: originalError.url });
         return;
       }
       if (!canRunSelfTest) return;
@@ -64,18 +65,27 @@ export function GlobalErrorPopup() {
         if (stillMissing) {
           setPopupState('error');
           setError({
+            ...originalError,
             message: `${stillMissing.envVar} is still missing. The base deployment is healthy, but this action requires ${stillMissing.envVar}. Add it to .env and restart the API container.`,
             status: originalError.status,
             url: originalError.url,
           });
           return;
         }
-        setPopupState('ok');
-        setError({ message: 'All correct.', status: 200, url: '/system/selftest' });
+        setPopupState(originalError.mutation ? 'warning' : 'ok');
+        setError({
+          message: originalError.mutation
+            ? 'The deployment is healthy. The failed action was not replayed and its outcome is still unknown. Refresh the originating view and check whether it completed before trying again.'
+            : 'The deployment self-test passed. Refresh the originating view to check the failed request.',
+          status: originalError.status,
+          url: originalError.url,
+          mutation: originalError.mutation,
+        });
       } else if (result.status === 'degraded') {
         const degraded = result.checks.filter(check => check.status === 'degraded' || check.status === 'warning');
         setPopupState('warning');
         setError({
+          ...originalError,
           message: degraded.map(check => `${check.name}: ${check.message}`).join(' ') || 'Self-test degraded.',
           status: 200,
           url: '/system/selftest',
@@ -84,6 +94,7 @@ export function GlobalErrorPopup() {
         const failed = result.checks.filter(check => check.status !== 'ok');
         setPopupState('error');
         setError({
+          ...originalError,
           message: failed.map(check => `${check.name}: ${check.message}`).join(' ') || 'Self-test failed.',
           status: 500,
           url: '/system/selftest',
@@ -92,8 +103,9 @@ export function GlobalErrorPopup() {
     } catch (nextError) {
       setPopupState('error');
       setError({
+        ...originalError,
         message: nextError instanceof Error ? nextError.message : 'Self-test request failed.',
-        url: '/system/selftest',
+        url: originalError.url,
       });
     }
   };
@@ -112,9 +124,9 @@ export function GlobalErrorPopup() {
     <div className={`fixed top-4 right-4 z-[60] w-[min(460px,calc(100vw-2rem))] rounded-lg border p-4 shadow-2xl ${boxClass}`}>
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-sm font-semibold">{isOk ? 'All correct.' : isWarning ? 'Self-test degraded' : 'API request failed'}</p>
+          <p className="text-sm font-semibold">{isOk ? 'Check passed' : isWarning ? 'Action needs review' : 'API request failed'}</p>
           <p className="mt-1 text-xs leading-5 opacity-90">
-            {isChecking ? 'Running self-test...' : error.message}
+            {isChecking ? (error.retry ? 'Rechecking request...' : 'Running self-test...') : error.message}
           </p>
           {(error.status || error.url) && (
             <p className={`mt-2 font-mono text-[11px] ${metaClass}`}>

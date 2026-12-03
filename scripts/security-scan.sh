@@ -101,9 +101,11 @@ scanner_step helm "Helm render" bash -lc \
 scanner_step helm "Helm shared-storage render" bash -lc \
   'helm template adversarygraph helm/adversarygraph --set "malwaregraph.accessModes={ReadWriteMany}" --set malwaregraph.storageClassName=shared-rwx --set "persistence.attckData.accessModes={ReadWriteMany}" --set persistence.attckData.storageClassName=shared-rwx --set "persistence.logs.accessModes={ReadWriteMany}" --set persistence.logs.storageClassName=shared-rwx --set "persistence.pcapData.accessModes={ReadWriteMany}" --set persistence.pcapData.storageClassName=shared-rwx >/tmp/adversarygraph-security-shared-storage.yaml'
 scanner_step helm "Helm production render" bash -lc \
-  'helm template adversarygraph helm/adversarygraph --set-string config.productionMode=true --set postgresql.image.repository=example.invalid/adversarygraph-postgres --set-string postgresql.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string frontend.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string malwaregraph.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string scannerMcp.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string pcapAnalyzer.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/tmp/adversarygraph-security-production.yaml'
+  'helm template adversarygraph helm/adversarygraph --set-string config.productionMode=true --set-string redis.imageDigest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set postgresql.image.repository=example.invalid/adversarygraph-postgres --set-string postgresql.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string frontend.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string malwaregraph.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string scannerMcp.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 --set-string pcapAnalyzer.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000 >/tmp/adversarygraph-security-production.yaml'
 
 if command -v trivy >/dev/null 2>&1; then
+  scan_image redis . docker/redis/Dockerfile
+  scan_image nginx-docs . docker/nginx-docs/Dockerfile
   scan_image postgres . docker/postgres/Dockerfile
   scan_image backend backend backend/Dockerfile
   scan_image scanner-mcp scanner_mcp scanner_mcp/Dockerfile
@@ -113,9 +115,7 @@ if command -v trivy >/dev/null 2>&1; then
   scan_image attack-lab-web . docker/attack-lab-web/Dockerfile
   scan_image attack-lab-endpoint . docker/attack-lab-endpoint/Dockerfile
   scan_image anomaly-docs . anomaly_detection/docs-site/Dockerfile
-  scan_pinned_image redis "${REDIS_IMAGE:-redis:7.4.11-alpine@sha256:520775a41a63e77e06c73e35d2fd9cc15921a609516818796b4ecbb813078bc7}"
   scan_pinned_image busybox-tools "${BUSYBOX_IMAGE:-busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662}"
-  scan_pinned_image anomaly-docs-nginx "${NGINX_DOCS_IMAGE:-nginx:stable-alpine@sha256:ef8676b33d681f272ba429b27658bdd7e640963279714c96bddf1dc76307f7b6}"
 else
   printf '\n==> Container image scans\nSKIP: trivy is not installed.\n'
 fi
