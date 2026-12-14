@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -32,9 +33,11 @@ from app.api.routes import asset_surface, attack, apt, analyze, auth, sync, expo
 from app.api.openapi import OPENAPI_TAGS
 from app.core.config import settings
 from app.core.database import async_session_factory, create_tables
+from app.core.deployment_modules import allowed_route, parse_selection
 from app.core.logging_config import configure_logging
 from app.core.observability import monotonic_ms_since, observability_state
 from app.core.version import APP_VERSION
+from app.services.deployment_modules import require_enabled_module
 from app.services.auth import (
     bootstrap_admin_if_configured,
     current_user,
@@ -68,7 +71,7 @@ def _observability_route(request: Request) -> str:
 
 
 async def _startup_ioc_sync() -> None:
-    if not settings.auto_ioc_full_sync_on_startup:
+    if settings.deployment_modules is not None or not settings.auto_ioc_full_sync_on_startup:
         logger.info("Startup IOC full sync disabled")
         return
 
@@ -195,6 +198,7 @@ app = FastAPI(
     version=APP_VERSION,
     openapi_tags=OPENAPI_TAGS,
     lifespan=lifespan,
+    dependencies=[Depends(require_enabled_module)],
 )
 
 
@@ -367,3 +371,17 @@ async def readiness():
         "version": app.version,
         "checks": {"database": "ok"},
     }
+
+
+# Keep the legacy API unchanged. An explicit deployment selection admits only
+# the reviewed methods for selected modules; existing authentication and RBAC
+# remain attached to those routes.
+_module_selection = parse_selection(settings.deployment_modules)
+if _module_selection is not None:
+    if not settings.auth_enabled:
+        raise RuntimeError("Modular deployments require authentication.")
+    app.router.routes[:] = [
+        route for route in app.router.routes
+        if not isinstance(route, APIRoute)
+        or all(allowed_route(method, route.path, _module_selection) for method in (route.methods or set()))
+    ]

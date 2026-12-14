@@ -31,6 +31,8 @@ export function hasPermission(user: CurrentUser | undefined, permission: string)
 
 export function hasModule(user: CurrentUser | undefined, module: string): boolean {
   if (!user) return false;
+  if (user.deployment_modules && !user.deployment_modules.includes(module)) return false;
+  if (user.disabled_deployment_modules?.includes(module)) return false;
   if (!user.auth_enabled) return true;
   if (user.roles.includes('admin')) return true;
   // Preserve the previous UI during a rolling frontend/backend deployment.

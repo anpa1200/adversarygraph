@@ -26,3 +26,7 @@ data/
 pg_data/
 !backend/app/data/
 !backend/app/data/**
+
+# Local modular deployment files
+/.env.modular
+/compose.modular.generated.json

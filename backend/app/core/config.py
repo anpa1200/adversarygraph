@@ -7,6 +7,9 @@ from sqlalchemy.engine import URL
 
 
 class Settings(BaseSettings):
+    # Unset keeps the original deployment. The modular launcher supplies an explicit selection.
+    deployment_modules: str | None = None
+
     # Database
     database_url: str = ""
     db_host: str = "localhost"

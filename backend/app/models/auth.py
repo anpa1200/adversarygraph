@@ -83,3 +83,12 @@ class UserAccessGroup(Base):
     )
     assigned_by: Mapped[str] = mapped_column(String(120), default="system")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class DeploymentModuleState(Base):
+    """Operator availability switch, independent from per-user access grants."""
+
+    __tablename__ = "deployment_module_states"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False)

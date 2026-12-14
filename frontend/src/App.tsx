@@ -1,5 +1,5 @@
 import { lazy, Suspense, useState } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
 import { authApi, healthApi, type StartupStatus } from '@/api/client';
@@ -7,6 +7,7 @@ import { Sidebar } from '@/components/Layout/Sidebar';
 import { AppFooter } from '@/components/Layout/AppFooter';
 import { SystemSelfTestPopup } from '@/components/SystemSelfTestPopup';
 import { GlobalErrorPopup } from '@/components/GlobalErrorPopup';
+import { hasModule, hasPermission, useCurrentUser } from '@/hooks/useCurrentUser';
 import { RoleGate } from '@/components/RoleGate';
 import { UIProvider } from '@/components/ui/provider';
 import { Login } from '@/pages/Login';
@@ -98,6 +99,8 @@ function AppShell() {
     return <Login status={status.data} />;
   }
 
+  const modular = Array.isArray(me.data?.deployment_modules);
+
   return (
     <BrowserRouter>
       <div className="app-shell flex overflow-hidden bg-mitre-dark">
@@ -108,7 +111,7 @@ function AppShell() {
               <Suspense fallback={<div className="p-6 text-sm text-gray-500">Loading workspace...</div>}>
                 <Routes>
                   <Route path="/" element={<Navigate to="/discover" replace />} />
-                  <Route path="/discover" element={<RoleGate module="discover"><Discover /></RoleGate>} />
+                  <Route path="/discover" element={<RoleGate module="discover">{modular ? <ModularHome /> : <Discover />}</RoleGate>} />
                   <Route path="/navigator" element={<RoleGate module="navigator"><Navigator /></RoleGate>} />
                   <Route path="/apt" element={<RoleGate module="apt_library"><APTLibrary /></RoleGate>} />
                   <Route path="/analyze" element={<RoleGate module="ai_analysis"><Analyze /></RoleGate>} />
@@ -148,11 +151,11 @@ function AppShell() {
                   <Route path="/cve" element={<RoleGate module="cve_library"><CVEIntelligence /></RoleGate>} />
                   <Route path="/feeds" element={<RoleGate module="feeds" permission="manage_feeds"><FeedsManagement /></RoleGate>} />
                   <Route path="/malware-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareAnalysis /></RoleGate>} />
-                  <Route path="/malware-unpacker" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareUnpacker /></RoleGate>} />
-                  <Route path="/string-analyzer" element={<RoleGate module="malware_analysis" permission="run_analysis"><StringAnalyzer /></RoleGate>} />
-                  <Route path="/malware-debug" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />
-                  <Route path="/debugger" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />
-                  <Route path="/dynamic-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><DynamicAnalysis /></RoleGate>} />
+                  {!modular && <Route path="/malware-unpacker" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareUnpacker /></RoleGate>} />}
+                  {!modular && <Route path="/string-analyzer" element={<RoleGate module="malware_analysis" permission="run_analysis"><StringAnalyzer /></RoleGate>} />}
+                  {!modular && <Route path="/malware-debug" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
+                  {!modular && <Route path="/debugger" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
+                  {!modular && <Route path="/dynamic-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><DynamicAnalysis /></RoleGate>} />}
                   <Route path="/troubleshooting" element={<RoleGate module="troubleshooting"><Troubleshooting /></RoleGate>} />
                   <Route path="/virustotal" element={<RoleGate module="virustotal" permission="run_analysis"><VirusTotalLookup /></RoleGate>} />
                   <Route path="/ioc-investigation" element={<RoleGate module="ioc_investigation" permission="run_analysis"><IOCInvestigation /></RoleGate>} />
@@ -168,6 +171,37 @@ function AppShell() {
         <SystemSelfTestPopup />
       </div>
     </BrowserRouter>
+  );
+}
+
+const modularEntries = [
+  { key: 'threat_radar', label: 'Threat Radar', route: '/threat-radar', detail: 'Review signals, evidence, and cases.' },
+  { key: 'ioc_investigation', label: 'IOC Investigation', route: '/ioc-investigation', detail: 'Investigate public indicators with passive sources.' },
+  { key: 'malware_analysis', label: 'Malware Analysis', route: '/malware-analysis', detail: 'Static sample triage and reports.' },
+  { key: 'virustotal', label: 'VirusTotal Lookup', route: '/virustotal', detail: 'Look up approved indicators without submitting samples.' },
+  { key: 'asset_surface', label: 'Asset Surface', route: '/asset-surface', detail: 'Assess supplied asset inventories.' },
+  { key: 'emb3d', label: 'EMB3D', route: '/emb3d', detail: 'Map embedded-device properties to threats.' },
+];
+
+function ModularHome() {
+  const { data: user } = useCurrentUser();
+  const entries = modularEntries.filter(entry => hasModule(user, entry.key) && hasPermission(user, 'run_analysis'));
+  return (
+    <section className="mx-auto w-full max-w-5xl space-y-6 p-6">
+      <div>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-mitre-accent">Modular workspace</p>
+        <h1 className="text-2xl font-semibold text-gray-100">Deployment modules</h1>
+        <p className="mt-2 text-sm text-gray-400">Only modules included in this deployment and available to your account appear here.</p>
+      </div>
+      {entries.length === 0
+        ? <p className="rounded border border-gray-800 bg-gray-950 p-4 text-gray-400">No analysis modules are available to this account.</p>
+        : <div className="grid gap-3 sm:grid-cols-2">
+          {entries.map(entry => <Link key={entry.key} to={entry.route} className="rounded border border-gray-800 bg-gray-950 p-4 hover:border-mitre-accent">
+            <p className="font-semibold text-gray-100">{entry.label}</p>
+            <p className="mt-1 text-sm text-gray-400">{entry.detail}</p>
+          </Link>)}
+        </div>}
+    </section>
   );
 }
 

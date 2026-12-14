@@ -12,12 +12,12 @@
 
 Latest stable release: **v7.0.0**.
 
-Current source candidate: **v8.0.0-beta.1**. This manual-testing prerelease adds
+Current source candidate: **v8.0.0-beta.2**. This manual-testing prerelease adds
 the deterministic Report Review Gate, durable research/workflow authority,
 transactional outbox and receipt fencing, formal Alembic migration gates,
 promotion-bound downstream evidence, and end-to-end worker/orchestrator
-integration. See the [v8 beta release notes](docs/release-notes/v8.0.0-beta.1.md),
-[release summary](docs/release-summary-v8.0.0-beta.1.md), and
+integration. See the [v8 beta release notes](docs/release-notes/v8.0.0-beta.2.md),
+[release summary](docs/release-summary-v8.0.0-beta.2.md), and
 [release readiness guide](docs/release-readiness-v8.md).
 
 The beta is not the latest stable release and is not a production-readiness
@@ -293,8 +293,8 @@ for dedicated-account and client configuration.
 | Case studies and validation examples | [Case Studies And Validation Examples](https://1200km.com/adversarygraph-docs/case-studies-validation/) |
 | Comparison pages | [Comparison Overview](https://1200km.com/adversarygraph-docs/comparisons/overview/) |
 | Reviewer orientation | [docs/reviewer-guide.md](docs/reviewer-guide.md) |
-| v8 beta release notes | [docs/release-notes/v8.0.0-beta.1.md](docs/release-notes/v8.0.0-beta.1.md) |
-| v8 beta release summary | [docs/release-summary-v8.0.0-beta.1.md](docs/release-summary-v8.0.0-beta.1.md) |
+| v8 beta release notes | [docs/release-notes/v8.0.0-beta.2.md](docs/release-notes/v8.0.0-beta.2.md) |
+| v8 beta release summary | [docs/release-summary-v8.0.0-beta.2.md](docs/release-summary-v8.0.0-beta.2.md) |
 | v8 release readiness | [docs/release-readiness-v8.md](docs/release-readiness-v8.md) |
 | v7 release notes | [docs/release-notes/v7.0.0.md](docs/release-notes/v7.0.0.md) |
 | v7 release summary | [docs/release-summary-v7.0.0.md](docs/release-summary-v7.0.0.md) |
@@ -321,6 +321,7 @@ for dedicated-account and client configuration.
 | Production readiness | [docs/production-readiness.md](docs/production-readiness.md) |
 | Local storage and permissions | [docs/local-storage-and-permissions.md](docs/local-storage-and-permissions.md) |
 | Hardened Docker Compose profile | [docker-compose.prod.yml](docker-compose.prod.yml) |
+| Choose installed modules before deployment | [Modular local deployment](docs/modular-deployment.md) |
 | Kubernetes Helm chart | [helm/adversarygraph/README.md](helm/adversarygraph/README.md) |
 | Deployment sizing | [docs/deployment-sizing.md](docs/deployment-sizing.md) |
 | Backup and restore | [docs/backup-restore.md](docs/backup-restore.md) |

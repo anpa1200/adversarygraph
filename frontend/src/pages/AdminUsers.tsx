@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { DeploymentModulesPanel } from '@/components/DeploymentModulesPanel';
 import { authApi, type AccessGroup, type ManagedUser, type ModuleCatalogItem } from '@/api/client';
 import { Header } from '@/components/Layout/Header';
 import { PermissionNotice } from '@/components/PermissionNotice';
@@ -152,6 +153,8 @@ export function AdminUsers() {
             <Metric label="SSO mode" value={status?.sso_mode || 'proxy'} />
             <Metric label="Password minimum" value={`${minPasswordLength} chars`} />
           </section>
+
+          {canManageAuth && status?.auth_enabled && <DeploymentModulesPanel />}
 
           <section className="grid gap-6 xl:grid-cols-[420px_1fr]">
             <div className="rounded border border-gray-700 bg-gray-900">

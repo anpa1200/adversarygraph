@@ -46,7 +46,7 @@ export function RoleGate({ require, permission, anyPermission, module, anyModule
 
   if (isLoading) return <LoadingFallback />;
 
-  if (user?.auth_enabled === false) {
+  if (user?.auth_enabled === false && !user.deployment_modules && !user.disabled_deployment_modules?.length) {
     return <>{children}</>;
   }
 

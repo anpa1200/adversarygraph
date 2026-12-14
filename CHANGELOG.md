@@ -11,6 +11,14 @@
   Investigation, Investigation evidence, Navigator, linked reports, and the
   internal-IR Review Gate.
 
+## v8.0.0-beta.2 - 2026-12-14
+
+Local-testing source candidate for module management.
+
+- Added a pre-deployment selector for an isolated, modular Compose stack.
+- Added persistent administrator controls to enable or disable installed modules
+  without deleting saved data or changing group permissions.
+
 ## v8.0.0-beta.1 - 2026-08-25
 
 This is a manual-testing pre-release. v7.0.0 remains the latest stable release;

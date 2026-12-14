@@ -61,6 +61,8 @@ export interface CurrentUser {
   permissions?: string[];
   modules?: string[];
   groups?: string[];
+  deployment_modules?: string[] | null;
+  disabled_deployment_modules?: string[];
   auth_enabled: boolean;
   user_id?: string;
   auth_source?: string;
@@ -153,7 +155,18 @@ export interface AuthAuditEvent {
   created_at: string;
 }
 
+export interface DeploymentModuleStatus {
+  key: string;
+  label: string;
+  installed: boolean;
+  enabled: boolean;
+}
+
 export const authApi = {
+  deploymentModules: (): Promise<DeploymentModuleStatus[]> =>
+    http.get('/auth/deployment/modules').then(r => r.data),
+  updateDeploymentModule: (key: string, enabled: boolean): Promise<{ key: string; enabled: boolean }> =>
+    http.patch(`/auth/deployment/modules/${encodeURIComponent(key)}`, { enabled }).then(r => r.data),
   status: (): Promise<AuthStatus> => http.get('/auth/status', { skipGlobalError: true } as any).then(r => r.data),
   me: (): Promise<CurrentUser> => http.get('/auth/me', { skipGlobalError: true } as any).then(r => r.data),
   login: (body: { username: string; password: string; mfa_code?: string }): Promise<{ token: string; user: ManagedUser; expires_at: string }> =>

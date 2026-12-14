@@ -7,9 +7,12 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
+from app.core.deployment_modules import MODULES as DEPLOYMENT_MODULES, parse_selection, visible_modules
 from app.core.database import get_session
 from app.models.pipeline import AuditEvent
-from app.models.auth import AccessGroup, AuthSession, UserAccessGroup, UserAccount
+from app.models.auth import AccessGroup, AuthSession, DeploymentModuleState, UserAccessGroup, UserAccount
+from app.services.deployment_modules import disabled_modules
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.services.auth import (
     ALL_MODULES,
     ALL_PERMISSIONS,
@@ -274,8 +277,12 @@ async def logout(request: Request, response: Response, db: AsyncSession = Depend
 
 
 @router.get("/me")
-async def me(user: TeamUser = Depends(current_user)):
+async def me(user: TeamUser = Depends(current_user), db: AsyncSession = Depends(get_session)):
+    enabled = visible_modules(parse_selection(settings.deployment_modules))
+    disabled = await disabled_modules(db)
     return {
+        "disabled_deployment_modules": sorted(disabled),
+        **({"deployment_modules": sorted(enabled)} if enabled is not None else {}),
         "name": user.name,
         "roles": user.roles,
         "permissions": user.permissions or [],
@@ -285,6 +292,55 @@ async def me(user: TeamUser = Depends(current_user)):
         "user_id": user.user_id,
         "auth_source": user.auth_source,
     }
+
+
+class DeploymentModuleUpdate(BaseModel):
+    enabled: bool
+
+
+def _require_module_administration() -> None:
+    if not settings.auth_enabled:
+        raise HTTPException(403, "Enable authentication to manage deployment modules.")
+
+
+@router.get("/deployment/modules")
+async def deployment_module_status(
+    _: TeamUser = Depends(require_permission("manage_auth")),
+    db: AsyncSession = Depends(get_session),
+):
+    _require_module_administration()
+    installed = parse_selection(settings.deployment_modules)
+    disabled = await disabled_modules(db)
+    return [
+        {"key": key, "label": module.label,
+         "installed": installed is None or key in installed,
+         "enabled": (installed is None or key in installed) and key not in disabled}
+        for key, module in DEPLOYMENT_MODULES.items()
+    ]
+
+
+@router.patch("/deployment/modules/{key}")
+async def update_deployment_module(
+    key: str,
+    body: DeploymentModuleUpdate,
+    actor: TeamUser = Depends(require_permission("manage_auth")),
+    db: AsyncSession = Depends(get_session),
+):
+    _require_module_administration()
+    if key not in DEPLOYMENT_MODULES:
+        raise HTTPException(404, "Unknown or unmanageable module.")
+    installed = parse_selection(settings.deployment_modules)
+    if installed is not None and key not in installed:
+        raise HTTPException(409, "Add the module to the deployment before enabling it.")
+    if settings.deployment_modules is None and key == "malware_analysis" and not settings.malwaregraph_url:
+        raise HTTPException(409, "Install and configure the analysis service first.")
+    statement = pg_insert(DeploymentModuleState).values(key=key, enabled=body.enabled)
+    await db.execute(statement.on_conflict_do_update(
+        index_elements=[DeploymentModuleState.key], set_={"enabled": body.enabled}
+    ))
+    await audit_event(db, actor.name, "auth.deployment_module.updated", "deployment_module", key, {"enabled": body.enabled})
+    await db.commit()
+    return {"key": key, "enabled": body.enabled}
 
 
 async def _load_requested_groups(

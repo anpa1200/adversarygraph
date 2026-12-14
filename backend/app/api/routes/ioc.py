@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete as sql_delete, desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_session
 from app.core.safe_http import read_upload_limited, require_body_size
 from app.models.ioc import IOCInvestigationSession
@@ -474,7 +475,7 @@ async def investigate_ioc_route(
                 domain=payload.domain,
                 depth=payload.depth,
                 max_tier_nodes=payload.max_tier_nodes,
-                ai_summarize=payload.ai_summarize,
+                ai_summarize=payload.ai_summarize and settings.deployment_modules is None,
                 ai_provider=payload.ai_provider,
             ),
         )
@@ -485,7 +486,7 @@ async def investigate_ioc_route(
             verdict=result["verdict"],
             suspicion_score=result["suspicion_score"],
             depth=result["depth"],
-            ai_summarize=payload.ai_summarize,
+            ai_summarize=payload.ai_summarize and settings.deployment_modules is None,
             ai_provider=payload.ai_provider,
             result=result,
         )

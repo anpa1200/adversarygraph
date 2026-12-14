@@ -123,6 +123,8 @@ async def analyze_asset_surface(
     session: AsyncSession = Depends(get_session),
     user: TeamUser = Depends(manage_asset_surface),
 ):
+    if settings.deployment_modules is not None:
+        use_ai = False
     if (
         (file is not None or bool(files))
         and settings.auth_enabled
