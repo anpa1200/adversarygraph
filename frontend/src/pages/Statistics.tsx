@@ -174,7 +174,7 @@ function navigateToPoint(navigate: ReturnType<typeof useNavigate>, widget: StatW
     if (!point.id) return;
     if (point.id.startsWith('T')) navigate(`/navigator?technique=${encodeURIComponent(point.id)}`);
     else if (point.id.startsWith('G')) navigate(`/apt?group=${encodeURIComponent(point.id)}`);
-    else if (point.id.startsWith('CVE-')) navigate(`/cve?search=${encodeURIComponent(point.id)}`);
+    else if (point.id.startsWith('CVE-')) navigate(`/cve?cve=${encodeURIComponent(point.id)}`);
     else if (widget.id.includes('cwe')) navigate(`/cve?search=${encodeURIComponent(point.id)}`);
   };
 }

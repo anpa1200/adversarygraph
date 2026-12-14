@@ -712,7 +712,7 @@ function ServerAssetDetail({ intelligence }: { intelligence: ThreatAssetIntellig
               <article key={cve.cve_id} className="p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <a className="font-mono font-semibold text-mitre-accent hover:underline" href={`/cve?search=${encodeURIComponent(cve.cve_id)}`}>{cve.cve_id}</a>
+                    <a className="font-mono font-semibold text-mitre-accent hover:underline" href={`/cve?cve=${encodeURIComponent(cve.cve_id)}`}>{cve.cve_id}</a>
                     <p className="mt-1 text-xs text-gray-500">{cve.evidence_level} · {cve.status}</p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -1592,7 +1592,7 @@ function EntityTag({ value, type }: { value: string; type: string }) {
 
 function entityHref(value: string, type: string) {
   const encoded = encodeURIComponent(value);
-  if (type === 'cve') return `/cve?search=${encoded}`;
+  if (type === 'cve') return `/cve?cve=${encoded}`;
   if (type === 'ttp') return `/navigator?technique=${encoded}`;
   if (type === 'ioc') return `/ioc-library?search=${encoded}`;
   return '';

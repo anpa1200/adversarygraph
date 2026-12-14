@@ -474,9 +474,10 @@ export interface CVEItem {
 }
 
 export interface CVEDetail extends CVEItem {
-  techniques: Array<{ attack_id: string; name: string; relationship: string; confidence: number; evidence: string; source: string }>;
+  kev_date_added?: string;
+  techniques: Array<{ attack_id: string; name: string; relationship: string; confidence: number; evidence: string; source: string; via_ioc_id?: number | null }>;
   iocs: Array<{ indicator_id: number; value: string; type: string; relationship: string; confidence: number; evidence: string; source: string }>;
-  actors: Array<{ actor_attack_id: string; actor_name: string; relationship: string; confidence: number; evidence: string; source: string }>;
+  actors: Array<{ actor_attack_id: string; actor_name: string; relationship: string; confidence: number; evidence: string; source: string; via_ioc_id?: number | null }>;
   raw: Record<string, unknown>;
 }
 

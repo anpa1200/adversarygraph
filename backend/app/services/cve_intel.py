@@ -11,7 +11,7 @@ from urllib.parse import quote
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import load_only, selectinload
+from sqlalchemy.orm import defer, load_only, selectinload
 
 from app.core.config import settings
 from app.core.safe_http import safe_get, safe_post
@@ -153,16 +153,39 @@ async def upsert_cves(session: AsyncSession, items: list[CVEImportItem]) -> dict
             "raw": item.raw or {},
         }
         if existing:
+            has_nvd_details = (
+                existing.source_id == NVD_SOURCE_ID
+                or any(str(tag).lower() in {"nvd", "tag:nvd"} for tag in (existing.tags or []))
+            )
+            description_fields = {"description", "published", "last_modified", "vuln_status", "raw"}
             for key, value in values.items():
-                if key == "source_id" and existing.known_exploited and item.source_id == NVD_SOURCE_ID:
+                if key == "raw":
+                    previous = existing.raw or {}
+                    if item.source_id == CISA_KEV_SOURCE_ID:
+                        value = {**previous, "cisa_kev": value}
+                    else:
+                        prior_kev = previous.get("cisa_kev")
+                        if not prior_kev and previous.get("cveID") == cve_id:
+                            prior_kev = previous
+                        if has_nvd_details and item.source_id != NVD_SOURCE_ID:
+                            value = previous
+                        elif prior_kev:
+                            value = {**value, "cisa_kev": prior_kev}
+                elif key in description_fields and getattr(existing, key) and (
+                    not value or (has_nvd_details and item.source_id != NVD_SOURCE_ID)
+                ):
+                    continue
+                if key == "source_id" and (has_nvd_details or existing.known_exploited) and item.source_id != existing.source_id:
                     continue
                 if key == "known_exploited":
                     value = bool(existing.known_exploited or value)
                 if key in {"kev_due_date", "kev_required_action"} and not value and getattr(existing, key):
                     value = getattr(existing, key)
-                if key in {"cvss_version", "cvss_score", "cvss_severity", "cvss_vector", "vuln_status"} and not value and getattr(existing, key):
-                    value = getattr(existing, key)
-                if key in {"cwe_ids", "cpe_matches"} and not value and getattr(existing, key):
+                rejected = item.source_id == NVD_SOURCE_ID and item.vuln_status.lower() == "rejected"
+                if key in {"cvss_version", "cvss_score", "cvss_severity", "cvss_vector"} and not rejected and getattr(existing, key):
+                    if not value or (has_nvd_details and item.source_id != NVD_SOURCE_ID):
+                        value = getattr(existing, key)
+                if key in {"cwe_ids", "cpe_matches"} and not rejected and not value and getattr(existing, key):
                     value = getattr(existing, key)
                 if key == "tags":
                     value = canonical_tags("tag", [*(existing.tags or []), *value])
@@ -212,6 +235,46 @@ async def upsert_cves(session: AsyncSession, items: list[CVEImportItem]) -> dict
     return result
 
 
+async def _fetch_nvd_window(
+    params: dict[str, str], headers: dict[str, str], *, page_size: int
+) -> tuple[list[CVEImportItem], int]:
+    items: list[CVEImportItem] = []
+    seen: set[str] = set()
+    advertised = None
+    pages = 0
+    while True:
+        start_index = len(items)
+        if pages:
+            # Stay below the public 5 requests per 30 seconds limit. This
+            # wait yields to unrelated API calls.
+            await asyncio.sleep(0.7 if headers.get("apiKey") else 6.1)
+        response = await asyncio.to_thread(
+            safe_get, NVD_API_URL, params={**params, "startIndex": str(start_index)},
+            headers=headers, timeout=60,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        total = payload.get("totalResults")
+        page = payload.get("vulnerabilities")
+        if (type(total) is not int or not 0 <= total <= 50_000 or not isinstance(page, list)
+                or payload.get("startIndex", start_index) != start_index
+                or len(page) > page_size or start_index + len(page) > total
+                or (advertised is not None and advertised != total)):
+            raise ValueError("NVD returned inconsistent pagination or the requested window is too large.")
+        advertised = total
+        pages += 1
+        for row in page:
+            item = _parse_nvd_vulnerability(row) if isinstance(row, dict) else None
+            if item is None or item.cve_id in seen:
+                raise ValueError("NVD returned an invalid or duplicated CVE record.")
+            items.append(item)
+            seen.add(item.cve_id)
+        if len(items) == advertised:
+            return items, pages
+        if not page:
+            raise ValueError("NVD ended the result before all records were returned.")
+
+
 async def sync_nvd_recent(session: AsyncSession, *, days: int = 7, limit: int = 2000) -> dict[str, Any]:
     await ensure_cve_sources(session)
     days = max(1, min(days, 120))
@@ -222,24 +285,21 @@ async def sync_nvd_recent(session: AsyncSession, *, days: int = 7, limit: int = 
         "lastModStartDate": start.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "lastModEndDate": end.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
         "resultsPerPage": str(limit),
-        "startIndex": "0",
     }
     headers = {"User-Agent": APP_USER_AGENT}
     if settings.nvd_api_key:
         headers["apiKey"] = settings.nvd_api_key
     source = await session.get(CVESource, NVD_SOURCE_ID)
     try:
-        response = await asyncio.to_thread(safe_get, NVD_API_URL, params=params, headers=headers, timeout=60)
-        response.raise_for_status()
-        payload = response.json()
-        items = [_parse_nvd_vulnerability(item) for item in payload.get("vulnerabilities", []) if isinstance(item, dict)]
-        result = await upsert_cves(session, [item for item in items if item is not None])
+        # Do not ingest any page until the complete window has been validated.
+        items, pages = await _fetch_nvd_window(params, headers, page_size=limit)
+        result = await upsert_cves(session, items)
         if source:
             source.last_synced_at = datetime.now(timezone.utc)
             source.sync_status = "ok"
             source.sync_error = ""
         await session.commit()
-        return {"source": NVD_SOURCE_ID, "days": days, "fetched": len(items), **result}
+        return {"source": NVD_SOURCE_ID, "days": days, "fetched": len(items), "pages": pages, **result}
     except Exception:
         logger.exception("NVD recent CVE sync failed")
         if source:
@@ -565,30 +625,41 @@ async def list_cve_library(
     limit: int = 100,
     offset: int = 0,
 ) -> dict[str, Any]:
-    await ensure_cve_sources(session)
     limit = max(1, min(limit, 5000))
     offset = max(0, offset)
-    stmt = select(CVERecord)
     count_stmt = select(func.count(CVERecord.id))
     filters = []
-    if search.strip():
-        pattern = f"%{search.strip()}%"
-        filters.append(
-            or_(
-                CVERecord.cve_id.ilike(pattern),
-                CVERecord.description.ilike(pattern),
-                CVERecord.cvss_severity.ilike(pattern),
-            )
-        )
+    term = search.strip()
+    if CVE_ID_RE.fullmatch(term):
+        filters.append(CVERecord.cve_id == term.upper())
+    elif re.fullmatch(r"CWE-\d+", term, re.IGNORECASE):
+        filters.append(CVERecord.cwe_ids.contains([term.upper()]))
+    elif term:
+        filters.append(or_(
+            CVERecord.cve_id.icontains(term, autoescape=True),
+            CVERecord.description.icontains(term, autoescape=True),
+            CVERecord.cvss_severity.icontains(term, autoescape=True),
+            cast(CVERecord.cpe_matches, String).icontains(term, autoescape=True),
+        ))
     if severity:
         filters.append(CVERecord.cvss_severity.ilike(severity))
     if known_exploited is not None:
         filters.append(CVERecord.known_exploited.is_(known_exploited))
     if filters:
-        stmt = stmt.where(*filters)
         count_stmt = count_stmt.where(*filters)
     total = int((await session.execute(count_stmt)).scalar_one_or_none() or 0)
-    rows = await session.execute(stmt.order_by(CVERecord.known_exploited.desc(), CVERecord.last_modified.desc().nulls_last()).offset(offset).limit(limit))
+    # Break tied feed timestamps with the unique ID. Select only page keys
+    # before hydration so deep pages never sort or fetch skipped payloads.
+    order = (
+        CVERecord.known_exploited.desc(),
+        CVERecord.last_modified.desc().nulls_last(),
+        CVERecord.cve_id.asc(),
+    )
+    keys = select(CVERecord.cve_id).where(*filters).order_by(*order).offset(offset).limit(limit).subquery()
+    rows = await session.execute(
+        select(CVERecord).options(defer(CVERecord.raw))
+        .join(keys, CVERecord.cve_id == keys.c.cve_id).order_by(*order)
+    )
     return {"total": total, "limit": limit, "offset": offset, "items": [_cve_row(cve) for cve in rows.scalars().all()]}
 
 
@@ -597,7 +668,7 @@ async def get_cve_detail(session: AsyncSession, cve_id: str) -> dict[str, Any] |
         select(CVERecord)
         .options(
             selectinload(CVERecord.technique_links),
-            selectinload(CVERecord.ioc_links),
+            selectinload(CVERecord.ioc_links).selectinload(CVEIOCLink.indicator).selectinload(IOCIndicator.actor_links),
             selectinload(CVERecord.actor_links),
         )
         .where(CVERecord.cve_id == cve_id.upper())
@@ -606,20 +677,55 @@ async def get_cve_detail(session: AsyncSession, cve_id: str) -> dict[str, Any] |
     if cve is None:
         return None
 
-    techniques = []
-    for link in cve.technique_links:
-        technique = await session.scalar(select(Technique).where(Technique.attack_id == link.attack_id))
-        techniques.append({
+    techniques = [
+        {
             "attack_id": link.attack_id,
-            "name": technique.name if technique else "",
+            "name": "",
             "relationship": link.relationship_type,
             "confidence": link.confidence,
             "evidence": link.evidence,
             "source": link.source_id,
-        })
+        }
+        for link in cve.technique_links
+    ]
     iocs = []
+    derived_actors = []
+    seen_paths = set()
+    seen_actor_paths = set()
+    actors_with_stored_links = {link.actor_attack_id for link in cve.actor_links}
     for ioc_link in cve.ioc_links:
-        indicator = await session.get(IOCIndicator, ioc_link.indicator_id)
+        indicator = ioc_link.indicator
+        if indicator is not None:
+            for attack_id in _dedupe_attack_ids(indicator.technique_ids or []):
+                path = (indicator.id, attack_id, ioc_link.source_id)
+                if path in seen_paths:
+                    continue
+                seen_paths.add(path)
+                techniques.append({
+                    "attack_id": attack_id,
+                    "name": "",
+                    "relationship": "observed-with-ioc-mapped-to-technique",
+                    "confidence": min(ioc_link.confidence, int(indicator.confidence or 0), 70),
+                    "evidence": f"{ioc_link.evidence}; the linked IOC is mapped to {attack_id}.",
+                    "source": ioc_link.source_id,
+                    "via_ioc_id": indicator.id,
+                })
+            for actor_link in indicator.actor_links:
+                if actor_link.actor_attack_id in actors_with_stored_links:
+                    continue
+                path = (indicator.id, actor_link.actor_attack_id, actor_link.source_id)
+                if path in seen_actor_paths:
+                    continue
+                seen_actor_paths.add(path)
+                derived_actors.append({
+                    "actor_attack_id": actor_link.actor_attack_id,
+                    "actor_name": actor_link.actor_name,
+                    "relationship": "observed-with-actor-linked-ioc",
+                    "confidence": min(ioc_link.confidence, actor_link.confidence, 75),
+                    "evidence": f"{ioc_link.evidence}; IOC actor evidence: {actor_link.evidence}",
+                    "source": actor_link.source_id,
+                    "via_ioc_id": indicator.id,
+                })
         iocs.append({
             "indicator_id": ioc_link.indicator_id,
             "value": indicator.value if indicator else "",
@@ -640,7 +746,18 @@ async def get_cve_detail(session: AsyncSession, cve_id: str) -> dict[str, Any] |
         }
         for link in cve.actor_links
     ]
-    return {**_cve_row(cve), "techniques": techniques, "iocs": iocs, "actors": actors, "raw": cve.raw or {}}
+    attack_ids = {link["attack_id"] for link in techniques}
+    if attack_ids:
+        attack_rows = await session.execute(select(Technique.attack_id, Technique.name).where(Technique.attack_id.in_(attack_ids)))
+        names = dict(attack_rows.all())
+        for link in techniques:
+            link["name"] = names.get(link["attack_id"], "")
+    raw = cve.raw or {}
+    kev = raw.get("cisa_kev")
+    if not isinstance(kev, dict):
+        kev = raw if raw.get("cveID") == cve.cve_id else {}
+    return {**_cve_row(cve), "techniques": techniques, "iocs": iocs, "actors": actors + derived_actors,
+            "raw": raw, "kev_date_added": str(kev.get("dateAdded") or "")}
 
 
 async def cves_for_technique(session: AsyncSession, attack_id: str, *, limit: int = 100) -> list[dict[str, Any]]:
@@ -792,14 +909,16 @@ async def cve_correlation_graph(session: AsyncSession, cve_id: str) -> dict[str,
     edges: list[dict[str, Any]] = []
     for link in detail["techniques"]:
         nodes.append({"id": link["attack_id"], "type": "technique", "label": f"{link['attack_id']} {link['name']}".strip()})
-        edges.append({"source": detail["cve_id"], "target": link["attack_id"], "relationship": link["relationship"], "confidence": link["confidence"], "evidence": link["evidence"], "source_id": link["source"]})
+        origin = f"ioc:{link['via_ioc_id']}" if link.get("via_ioc_id") else detail["cve_id"]
+        edges.append({"source": origin, "target": link["attack_id"], "relationship": link["relationship"], "confidence": link["confidence"], "evidence": link["evidence"], "source_id": link["source"]})
     for link in detail["iocs"]:
         node_id = f"ioc:{link['indicator_id']}"
         nodes.append({"id": node_id, "type": "ioc", "label": link["value"], "ioc_type": link["type"]})
         edges.append({"source": detail["cve_id"], "target": node_id, "relationship": link["relationship"], "confidence": link["confidence"], "evidence": link["evidence"], "source_id": link["source"]})
     for link in detail["actors"]:
         nodes.append({"id": link["actor_attack_id"], "type": "actor", "label": f"{link['actor_attack_id']} {link['actor_name']}".strip()})
-        edges.append({"source": detail["cve_id"], "target": link["actor_attack_id"], "relationship": link["relationship"], "confidence": link["confidence"], "evidence": link["evidence"], "source_id": link["source"]})
+        origin = f"ioc:{link['via_ioc_id']}" if link.get("via_ioc_id") else detail["cve_id"]
+        edges.append({"source": origin, "target": link["actor_attack_id"], "relationship": link["relationship"], "confidence": link["confidence"], "evidence": link["evidence"], "source_id": link["source"]})
     deduped_nodes = {node["id"]: node for node in nodes}
     return {"cve_id": detail["cve_id"], "nodes": list(deduped_nodes.values()), "edges": edges}
 
@@ -956,7 +1075,6 @@ def _parse_kev_vulnerability(item: dict[str, Any], payload: dict[str, Any]) -> C
         cve_id=cve_id,
         source_id=CISA_KEV_SOURCE_ID,
         description=description,
-        published=item.get("dateAdded"),
         last_modified=payload.get("dateReleased") or item.get("dateAdded"),
         known_exploited=True,
         kev_due_date=item.get("dueDate", ""),
@@ -1185,7 +1303,7 @@ def _cve_row(cve: CVERecord) -> dict[str, Any]:
     return {
         "id": cve.id,
         "cve_id": cve.cve_id,
-        "source": cve.source_id,
+        "source": cve.source_id or "unknown",
         "description": cve.description,
         "published": cve.published,
         "last_modified": cve.last_modified,

@@ -1265,7 +1265,7 @@ function inferEntityType(value: string, fallback: string) {
 
 function entityHref(value: string, type: string) {
   const encoded = encodeURIComponent(value);
-  if (type === 'cve') return `/cve?search=${encoded}`;
+  if (type === 'cve') return `/cve?cve=${encoded}`;
   if (type === 'ttp') return `/navigator?technique=${encoded}`;
   if (type === 'actor') return `/apt?search=${encoded}`;
   if (type === 'ioc') return `/ioc-library?search=${encoded}`;

@@ -90,6 +90,7 @@ class CVELinkOut(BaseModel):
 class CVETechniqueLinkOut(CVELinkOut):
     attack_id: str
     name: str = ""
+    via_ioc_id: int | None = None
 
 
 class CVEIOCLinkOut(CVELinkOut):
@@ -101,9 +102,11 @@ class CVEIOCLinkOut(CVELinkOut):
 class CVEActorLinkOut(CVELinkOut):
     actor_attack_id: str
     actor_name: str = ""
+    via_ioc_id: int | None = None
 
 
 class CVEDetailOut(CVEItemOut):
+    kev_date_added: str = ""
     techniques: list[CVETechniqueLinkOut] = Field(default_factory=list)
     iocs: list[CVEIOCLinkOut] = Field(default_factory=list)
     actors: list[CVEActorLinkOut] = Field(default_factory=list)
@@ -133,6 +136,7 @@ class CVESyncOut(BaseModel):
     mode: str | None = None
     days: int | None = None
     fetched: int | None = None
+    pages: int | None = None
     requested: int | None = None
     imported_cves: int | None = None
     ecosystem: str | None = None

@@ -220,7 +220,7 @@ async def test_slow_feed_network_io_does_not_block_health_requests(client, monke
     from app.services import cve_intel
     def slow_get(*args, **kwargs):
         time.sleep(0.5)
-        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'vulnerabilities': []})
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {'vulnerabilities': [], 'totalResults': 0, 'startIndex': 0})
     monkeypatch.setattr(cve_intel, 'safe_get', slow_get)
     started = time.monotonic()
     pending = asyncio.create_task(client.post('/api/cve/sync/nvd?days=1&limit=1'))

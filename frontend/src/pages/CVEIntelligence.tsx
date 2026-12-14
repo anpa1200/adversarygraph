@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { Edge, Node } from '@xyflow/react';
@@ -12,30 +12,40 @@ import { EntityGraph } from '@/components/ui/graph';
 import { PermissionNotice } from '@/components/PermissionNotice';
 import { useHasPermission } from '@/hooks/useCurrentUser';
 
-const severities = ['', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW'];
+const severities = ['', 'CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'NONE'];
+const exactCve = /^CVE-\d{4}-\d{4,}$/i;
 
 export function CVEIntelligence() {
   const qc = useQueryClient();
   const canManageFeeds = useHasPermission('manage_feeds');
   const [searchParams, setSearchParams] = useSearchParams();
-  const [searchDraft, setSearchDraft] = useState('');
-  const [search, setSearch] = useState('');
+  const search = searchParams.get('search')?.trim() || '';
+  const selectedCve = searchParams.get('cve')?.trim().toUpperCase() || null;
+  const [searchDraft, setSearchDraft] = useState(search);
   const [severity, setSeverity] = useState('');
   const [kevOnly, setKevOnly] = useState(false);
-  const [selectedCve, setSelectedCve] = useState<string | null>(null);
   const [offset, setOffset] = useState(0);
+  const [pageDraft, setPageDraft] = useState('1');
+  const detailPanel = useRef<HTMLDivElement>(null);
   const limit = 100;
 
   useEffect(() => {
-    const linkedCve = searchParams.get('cve')?.trim().toUpperCase() || '';
-    const linkedSearch = searchParams.get('search')?.trim() || '';
-    const nextSearch = linkedCve || linkedSearch;
-    if (!nextSearch) return;
-    setSearchDraft(nextSearch);
-    setSearch(nextSearch);
+    setSearchDraft(search);
     setOffset(0);
-    if (linkedCve) setSelectedCve(linkedCve);
-  }, [searchParams]);
+  }, [search]);
+  useEffect(() => setPageDraft(String(Math.floor(offset / limit) + 1)), [offset]);
+  useEffect(() => {
+    if (selectedCve) detailPanel.current?.scrollIntoView({ block: 'nearest' });
+  }, [selectedCve]);
+
+  const chooseCve = (cveId: string | null) => {
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      if (cveId) next.set('cve', cveId);
+      else next.delete('cve');
+      return next;
+    }, { preventScrollReset: true });
+  };
 
   const sources = useQuery({ queryKey: ['cve-sources'], queryFn: cveApi.sources });
   const library = useQuery({
@@ -56,7 +66,8 @@ export function CVEIntelligence() {
   const invalidate = () => {
     qc.invalidateQueries({ queryKey: ['cve-library'] });
     qc.invalidateQueries({ queryKey: ['cve-sources'] });
-    if (selectedCve) qc.invalidateQueries({ queryKey: ['cve-detail', selectedCve] });
+    qc.invalidateQueries({ queryKey: ['cve-detail'] });
+    qc.invalidateQueries({ queryKey: ['cve-graph'] });
   };
   const syncAll = useMutation({ mutationFn: () => cveApi.syncAll(7), onSuccess: invalidate });
   const syncNvd = useMutation({ mutationFn: () => cveApi.syncNvd(7), onSuccess: invalidate });
@@ -81,7 +92,14 @@ export function CVEIntelligence() {
   const cveColumns = useMemo<ColumnDef<CVEItem>[]>(() => [
     {
       header: 'CVE',
-      cell: ({ row }) => <span className="break-words font-mono text-mitre-accent">{row.original.cve_id}</span>,
+      cell: ({ row }) => {
+        const next = new URLSearchParams(searchParams);
+        next.set('cve', row.original.cve_id);
+        return <Link to={{ search: next.toString() }} preventScrollReset
+          onClick={event => event.stopPropagation()}
+          className="break-words font-mono text-mitre-accent hover:underline"
+        >{row.original.cve_id}</Link>;
+      },
       size: 92,
     },
     {
@@ -108,11 +126,25 @@ export function CVEIntelligence() {
       cell: ({ row }) => <span className="break-all text-gray-500">{row.original.last_modified || '-'}</span>,
       size: 104,
     },
-  ], []);
+  ], [searchParams]);
 
   const runSearch = () => {
-    setSearch(searchDraft.trim());
+    const nextSearch = searchDraft.trim();
+    setSearchParams(current => {
+      const next = new URLSearchParams(current);
+      if (nextSearch) next.set('search', nextSearch);
+      else next.delete('search');
+      if (exactCve.test(nextSearch)) next.set('cve', nextSearch.toUpperCase());
+      else next.delete('cve');
+      return next;
+    }, { preventScrollReset: true });
     setOffset(0);
+  };
+  const pageCount = Math.floor(maxPage / limit) + 1;
+  const showPage = (value: string) => {
+    const requested = Number(value);
+    if (!Number.isSafeInteger(requested) || requested < 1 || requested > pageCount) return;
+    setOffset((requested - 1) * limit);
   };
 
   return (
@@ -132,6 +164,13 @@ export function CVEIntelligence() {
                     className="field min-w-[320px] flex-1"
                   />
                   <button className="primary-action min-h-10" onClick={runSearch}>Search</button>
+                  {(search || severity || kevOnly) && <button className="secondary-action" onClick={() => {
+                    setSearchDraft('');
+                    setSearchParams({}, { preventScrollReset: true });
+                    setSeverity('');
+                    setKevOnly(false);
+                    setOffset(0);
+                  }}>Show all CVEs</button>}
                   <select value={severity} onChange={event => { setSeverity(event.target.value); setOffset(0); }} className="field w-40">
                     {severities.map(item => <option key={item || 'all'} value={item}>{item || 'All severity'}</option>)}
                   </select>
@@ -141,7 +180,7 @@ export function CVEIntelligence() {
                   </label>
                 </div>
                 <div className="grid gap-3 md:grid-cols-4">
-                  <Metric label="Results" value={total.toLocaleString()} />
+                  <Metric label={search || severity || kevOnly ? "Matching records" : "Catalog records"} value={library.isPending || library.isError ? "—" : total.toLocaleString()} />
                   <Metric label="Known exploited in page" value={stats.kev.toLocaleString()} tone="bad" />
                   <Metric label="Critical in page" value={stats.critical.toLocaleString()} tone="bad" />
                   <Metric label="High in page" value={stats.high.toLocaleString()} tone="warn" />
@@ -176,7 +215,8 @@ export function CVEIntelligence() {
                   Strong links are stored only when source text, imported IOC fields, or analyst data explicitly contain CVE, ATT&CK, IOC, or actor evidence.
                   CVSS is a score field inside the CVE record; KEV entries can have no score until enriched from NVD by CVE ID. Without an NVD API key, enrichment is throttled to avoid 429 rate-limit errors.
                 </div>
-                <div className="space-y-2">
+                <div className="max-h-40 space-y-2 overflow-auto" aria-label="CVE feed status">
+                  {sources.isError && <p className="text-red-300">Feed status could not be loaded.</p>}
                   {(sources.data ?? []).map(source => (
                     <div key={source.source_id} className="rounded border border-gray-800 bg-gray-950 p-3">
                       <div className="flex items-center justify-between gap-3">
@@ -193,31 +233,44 @@ export function CVEIntelligence() {
           </section>
 
           <section className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_480px]">
-            <Panel title={`CVE records (${total.toLocaleString()})`}>
-              <DataTable
-                data={rows}
-                columns={cveColumns}
-                empty={library.isLoading ? 'Loading CVEs...' : 'No CVEs match this filter.'}
-                onRowClick={item => {
-                  setSelectedCve(item.cve_id);
-                  setSearchParams(current => {
-                    const next = new URLSearchParams(current);
-                    next.set('cve', item.cve_id);
-                    return next;
-                  });
-                }}
-                rowClassName={item => selectedCve === item.cve_id ? 'bg-mitre-accent/10' : ''}
-              />
-              <div className="flex items-center justify-between border-t border-gray-800 p-3 text-xs text-gray-400">
-                <span>Showing {offset + 1}-{Math.min(offset + limit, total)} of {total}</span>
-                <div className="flex gap-2">
-                  <button className="secondary-action" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
-                  <button className="secondary-action" disabled={offset >= maxPage} onClick={() => setOffset(Math.min(maxPage, offset + limit))}>Next</button>
+            <Panel title={library.isError ? 'CVE records' : 'CVE records (' + total.toLocaleString() + ')'}>
+              {library.isError && <div role="alert" className="flex items-center gap-3 p-4 text-sm text-red-300">
+                Could not load the CVE catalog.
+                <button className="secondary-action" onClick={() => void library.refetch()}>Retry catalog</button>
+              </div>}
+              {!library.isError && <>
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 p-3 text-xs text-gray-400">
+                  <span aria-live="polite">{library.isPending ? 'Loading catalog…' : rows.length
+                    ? 'Showing ' + (offset + 1).toLocaleString() + '–' + (offset + rows.length).toLocaleString() + ' of ' + total.toLocaleString()
+                    : total > 0 ? 'This page is no longer available.' : 'No records on this filter.'}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button className="secondary-action" disabled={offset === 0} onClick={() => setOffset(0)}>First</button>
+                    <button className="secondary-action" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>Previous</button>
+                    <form className="flex items-center gap-2" onSubmit={event => { event.preventDefault(); showPage(pageDraft); }}>
+                      <input aria-label="Page number" type="number" min={1} max={pageCount} value={pageDraft}
+                        onChange={event => setPageDraft(event.target.value)} className="field w-20" />
+                      <span>of {pageCount.toLocaleString()}</span>
+                      <button className="secondary-action" type="submit" disabled={library.isPending || !total}>Go</button>
+                    </form>
+                    <button className="secondary-action" disabled={library.isPending || offset >= maxPage} onClick={() => setOffset(Math.min(maxPage, offset + limit))}>Next</button>
+                    <button className="secondary-action" disabled={library.isPending || offset >= maxPage} onClick={() => setOffset(maxPage)}>Last</button>
+                  </div>
                 </div>
-              </div>
+                <DataTable
+                  className="max-h-[65vh]"
+                  data={rows}
+                  columns={cveColumns}
+                  empty={library.isPending ? 'Loading CVEs...' : 'No CVEs on this page.'}
+                  onRowClick={item => chooseCve(item.cve_id)}
+                  rowClassName={item => selectedCve === item.cve_id ? 'bg-mitre-accent/10' : ''}
+                />
+              </>}
             </Panel>
-
-            <CveDetailPanel detail={detail.data ?? null} graph={graph.data ?? null} loading={detail.isLoading} />
+            <div ref={detailPanel} className={selectedCve ? 'order-first min-w-0 xl:order-last' : 'min-w-0'}>
+              <CveDetailPanel detail={detail.data ?? null} graph={graph.data ?? null}
+                loading={detail.isLoading} error={detail.isError} graphError={graph.isError}
+                selectedCve={selectedCve} onClose={() => chooseCve(null)} onRetry={() => void detail.refetch()} />
+            </div>
           </section>
         </div>
       </div>
@@ -225,11 +278,25 @@ export function CVEIntelligence() {
   );
 }
 
-function CveDetailPanel({ detail, graph, loading }: { detail: CVEDetail | null; graph: { nodes: Array<Record<string, unknown>>; edges: Array<Record<string, unknown>> } | null; loading: boolean }) {
+function CveDetailPanel({ detail, graph, loading, error, graphError, selectedCve, onClose, onRetry }: {
+  detail: CVEDetail | null;
+  graph: { nodes: Array<Record<string, unknown>>; edges: Array<Record<string, unknown>> } | null;
+  loading: boolean;
+  error: boolean;
+  graphError: boolean;
+  selectedCve: string | null;
+  onClose: () => void;
+  onRetry: () => void;
+}) {
   if (loading) return <Panel title="CVE detail"><div className="p-4 text-sm text-gray-500">Loading detail...</div></Panel>;
-  if (!detail) return <Panel title="CVE detail"><div className="p-4 text-sm text-gray-500">Select a CVE to review score, references, and strict APT-TTP-IOC-CVE links.</div></Panel>;
+  if (error) return <Panel title="CVE detail"><div role="alert" className="space-y-2 p-4 text-sm text-red-300">
+    <p>{selectedCve} could not be loaded. It may not be in the local catalog.</p>
+    <button className="secondary-action" onClick={onRetry}>Retry details</button>
+    <button className="secondary-action ml-2" onClick={onClose}>Close details</button>
+  </div></Panel>;
+  if (!detail) return <Panel title="CVE detail"><div className="p-4 text-sm text-gray-500">Select a CVE to review its full description, references, and evidence-backed links.</div></Panel>;
   return (
-    <Panel title={detail.cve_id}>
+    <Panel title={detail.cve_id} action={<button className="secondary-action" onClick={onClose}>Close details</button>}>
       <div className="space-y-4 p-4 text-sm">
         <div className="flex flex-wrap items-center gap-2">
           <SeverityBadge severity={detail.cvss.severity} score={detail.cvss.score} />
@@ -241,9 +308,16 @@ function CveDetailPanel({ detail, graph, loading }: { detail: CVEDetail | null; 
           ['CVSS vector', detail.cvss.vector || '-'],
           ['Published', detail.published || '-'],
           ['Modified', detail.last_modified || '-'],
+          ['Added to CISA KEV', detail.kev_date_added || '-'],
           ['KEV due date', detail.kev_due_date || '-'],
         ]} />
         {detail.kev_required_action && <div className="rounded border border-red-800 bg-red-950/20 p-3 text-xs text-red-100">{detail.kev_required_action}</div>}
+        <div className="flex flex-wrap gap-x-4 gap-y-2 text-xs">
+          <a className="text-mitre-accent hover:underline" href={"https://www.cve.org/CVERecord?id=" + encodeURIComponent(detail.cve_id)} target="_blank" rel="noreferrer">CVE Program record</a>
+          <a className="text-mitre-accent hover:underline" href={"https://nvd.nist.gov/vuln/detail/" + encodeURIComponent(detail.cve_id)} target="_blank" rel="noreferrer">NVD record</a>
+          {detail.known_exploited && <a className="text-mitre-accent hover:underline" href="https://www.cisa.gov/known-exploited-vulnerabilities-catalog" target="_blank" rel="noreferrer">CISA KEV catalog</a>}
+        </div>
+        {graphError && <p className="text-xs text-amber-300">The correlation graph could not load. Stored links are listed below.</p>}
         {graph && (
           <section>
             <h3 className="mb-2 text-xs font-semibold uppercase text-gray-500">Correlation graph</h3>
@@ -265,13 +339,15 @@ function CveDetailPanel({ detail, graph, loading }: { detail: CVEDetail | null; 
           </section>
         )}
         <LinkGroup title="ATT&CK technique links" empty="No strict CVE-to-TTP link is stored yet.">
-          {detail.techniques.map(link => <Link key={`${link.attack_id}:${link.source}`} to={`/navigator?technique=${encodeURIComponent(link.attack_id)}`} className="block rounded border border-gray-800 p-2 hover:border-mitre-accent">
+          {detail.techniques.map(link => <Link key={[link.attack_id, link.source, link.via_ioc_id ?? 'direct'].join(':')} to={'/navigator?technique=' + encodeURIComponent(link.attack_id)} className="block rounded border border-gray-800 p-2 hover:border-mitre-accent">
+            {link.via_ioc_id && <span className="mb-1 block text-xs text-gray-400">Via linked IOC #{link.via_ioc_id}</span>}
             <b className="font-mono text-mitre-accent">{link.attack_id}</b> <span className="text-gray-300">{link.name}</span>
             <Evidence link={link} />
           </Link>)}
         </LinkGroup>
         <LinkGroup title="Actor links" empty="No strict CVE-to-actor link is stored yet.">
-          {detail.actors.map(link => <Link key={`${link.actor_attack_id}:${link.source}`} to={`/apt?group=${encodeURIComponent(link.actor_attack_id)}`} className="block rounded border border-gray-800 p-2 hover:border-mitre-accent">
+          {detail.actors.map(link => <Link key={[link.actor_attack_id, link.source, link.via_ioc_id ?? 'direct'].join(':')} to={`/apt?group=${encodeURIComponent(link.actor_attack_id)}`} className="block rounded border border-gray-800 p-2 hover:border-mitre-accent">
+            {link.via_ioc_id && <span className="mb-1 block text-xs text-gray-400">Via linked IOC #{link.via_ioc_id}</span>}
             <b className="font-mono text-mitre-accent">{link.actor_attack_id}</b> <span className="text-gray-300">{link.actor_name}</span>
             <Evidence link={link} />
           </Link>)}
@@ -355,6 +431,6 @@ function Evidence({ link }: { link: { relationship: string; confidence: number; 
   return <div className="mt-1 text-[11px] leading-relaxed text-gray-500">{link.relationship} · confidence {link.confidence} · {link.source}<br />{link.evidence}</div>;
 }
 
-function Panel({ title, children }: { title: string; children: React.ReactNode }) {
-  return <section className="overflow-hidden rounded border border-gray-800 bg-gray-900/40"><div className="border-b border-gray-800 px-4 py-3 text-sm font-semibold text-white">{title}</div>{children}</section>;
+function Panel({ title, children, action }: { title: string; children: React.ReactNode; action?: React.ReactNode }) {
+  return <section className="min-w-0 overflow-hidden rounded border border-gray-800 bg-gray-900/40"><div className="flex items-center justify-between gap-3 border-b border-gray-800 px-4 py-3 text-sm font-semibold text-white">{title}{action}</div>{children}</section>;
 }

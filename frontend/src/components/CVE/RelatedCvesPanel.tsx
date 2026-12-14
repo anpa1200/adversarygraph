@@ -29,7 +29,7 @@ export function RelatedCvesPanel({
         {rows.map(item => (
           <Link
             key={`${item.cve.cve_id}-${item.relationship}-${item.source}-${item.path.map(part => String(part.id ?? part.value ?? '')).join(':')}`}
-            to={`/cve?search=${encodeURIComponent(item.cve.cve_id)}`}
+            to={`/cve?cve=${encodeURIComponent(item.cve.cve_id)}`}
             className="block rounded border border-gray-800 bg-gray-900/60 p-2 hover:border-mitre-accent/70"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
