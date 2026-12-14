@@ -11,6 +11,11 @@
   Investigation, Investigation evidence, Navigator, linked reports, and the
   internal-IR Review Gate.
 
+## v8.0.0-beta.3 - 2026-12-14
+
+- Added browser-local module visibility preferences for non-admin and admin users.
+  These preferences do not change deployment settings or grant access.
+
 ## v8.0.0-beta.2 - 2026-12-14
 
 Local-testing source candidate for module management.

@@ -4,7 +4,7 @@ global:
 
 image:
   repository: ghcr.io/anpa1200/adversarygraph-backend
-  tag: "8.0.0-beta.2"
+  tag: "8.0.0-beta.3"
   # Set to a reviewed sha256:... value in production. When present, digest
   # takes precedence over tag without requiring a chart change.
   digest: ""
@@ -12,7 +12,7 @@ image:
 frontend:
   image:
     repository: ghcr.io/anpa1200/adversarygraph-frontend
-    tag: "8.0.0-beta.2"
+    tag: "8.0.0-beta.3"
     digest: ""
   replicas: 1
   service:
@@ -108,7 +108,7 @@ postgresql:
 
 redis:
   enabled: true
-  image: ghcr.io/anpa1200/adversarygraph-redis:8.0.0-beta.2
+  image: ghcr.io/anpa1200/adversarygraph-redis:8.0.0-beta.3
   # Use the digest in the release image manifest for production.
   imageDigest: ""
   resources:
@@ -123,7 +123,7 @@ malwaregraph:
   enabled: true
   image:
     repository: ghcr.io/anpa1200/adversarygraph-malwaregraph
-    tag: "8.0.0-beta.2"
+    tag: "8.0.0-beta.3"
     digest: ""
   storageClassName: ""
   accessModes:
@@ -141,7 +141,7 @@ scannerMcp:
   enabled: true
   image:
     repository: ghcr.io/anpa1200/adversarygraph-scanner-mcp
-    tag: "8.0.0-beta.2"
+    tag: "8.0.0-beta.3"
     digest: ""
   service:
     port: 8200
@@ -171,7 +171,7 @@ pcapAnalyzer:
   enabled: true
   image:
     repository: ghcr.io/anpa1200/adversarygraph-pcap-analyzer
-    tag: "8.0.0-beta.2"
+    tag: "8.0.0-beta.3"
     digest: ""
   service:
     port: 8300

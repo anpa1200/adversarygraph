@@ -7,7 +7,11 @@ import { Sidebar } from '@/components/Layout/Sidebar';
 import { AppFooter } from '@/components/Layout/AppFooter';
 import { SystemSelfTestPopup } from '@/components/SystemSelfTestPopup';
 import { GlobalErrorPopup } from '@/components/GlobalErrorPopup';
-import { hasModule, hasPermission, useCurrentUser } from '@/hooks/useCurrentUser';
+import { useCurrentUser } from '@/hooks/useCurrentUser';
+import { usePersonalModules } from '@/hooks/usePersonalModules';
+import { PersonalModulesProvider } from '@/components/PersonalModulesProvider';
+import { availablePersonalModules } from '@/config/personalModules';
+import { PersonalModules } from '@/pages/PersonalModules';
 import { RoleGate } from '@/components/RoleGate';
 import { UIProvider } from '@/components/ui/provider';
 import { Login } from '@/pages/Login';
@@ -103,98 +107,101 @@ function AppShell() {
 
   return (
     <BrowserRouter>
-      <div className="app-shell flex overflow-hidden bg-mitre-dark">
-        <Sidebar />
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div data-testid="app-route-scroll" className="app-route-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
-            <div className="app-route-content flex min-w-0 flex-1 flex-col">
-              <Suspense fallback={<div className="p-6 text-sm text-gray-500">Loading workspace...</div>}>
-                <Routes>
-                  <Route path="/" element={<Navigate to="/discover" replace />} />
-                  <Route path="/discover" element={<RoleGate module="discover">{modular ? <ModularHome /> : <Discover />}</RoleGate>} />
-                  <Route path="/navigator" element={<RoleGate module="navigator"><Navigator /></RoleGate>} />
-                  <Route path="/apt" element={<RoleGate module="apt_library"><APTLibrary /></RoleGate>} />
-                  <Route path="/analyze" element={<RoleGate module="ai_analysis"><Analyze /></RoleGate>} />
-                  <Route path="/analyze/:sessionId/report" element={<RoleGate anyModule={['ai_analysis', 'reports_research', 'investigation']}><LinkedReport /></RoleGate>} />
-                  <Route path="/reports-research" element={<RoleGate module="reports_research"><ReportsResearch /></RoleGate>} />
-                  <Route path="/compare" element={<RoleGate module="compare"><Compare /></RoleGate>} />
-                  <Route path="/group-compare" element={<Navigate to="/compare?mode=group-vs-group" replace />} />
-                  <Route path="/report" element={<RoleGate module="investigation" permission="run_analysis"><InvestigationReport /></RoleGate>} />
-                  <Route path="/operations" element={<RoleGate module="operations" permission="run_analysis"><Operations /></RoleGate>} />
-                  <Route path="/pipeline" element={<RoleGate module="pipeline" permission="run_analysis"><Pipeline /></RoleGate>} />
-                  <Route path="/observability" element={<RoleGate module="observability" permission="view_audit"><Observability /></RoleGate>} />
-                  <Route path="/statistics" element={<RoleGate module="statistics" permission="run_analysis"><Statistics /></RoleGate>} />
-                  <Route path="/threat-radar" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadar /></RoleGate>} />
-                  <Route path="/threat-radar/assets" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadarAssets /></RoleGate>} />
-                  <Route path="/threat-radar/assets/:spaceId/:assetId" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadarAssets /></RoleGate>} />
-                  <Route path="/threat-hunting" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
-                  <Route path="/threat-hunting/new" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
-                  <Route path="/threat-hunting/:huntId" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
-                  <Route path="/query-library" element={<RoleGate module="query_library" permission="run_analysis"><QueryLibrary /></RoleGate>} />
-                  <Route path="/evidence-graph" element={<RoleGate module="evidence_graph" permission="run_analysis"><EvidenceGraph /></RoleGate>} />
-                  <Route path="/admin" element={<RoleGate module="admin" anyPermission={['manage_users', 'manage_auth', 'view_audit']}><AdminUsers /></RoleGate>} />
-                  <Route path="/auth-guide" element={<AuthGuide />} />
-                  <Route path="/help" element={<RoleGate module="help"><HelpGuide /></RoleGate>} />
-                  <Route path="/examples" element={<RoleGate module="examples"><Examples /></RoleGate>} />
-                  <Route path="/sector-intel" element={<RoleGate module="sector_intel"><SectorIntel /></RoleGate>} />
-                  <Route path="/asset-surface" element={<RoleGate module="asset_surface" permission="run_analysis"><AssetSurface /></RoleGate>} />
-                  <Route path="/emb3d" element={<RoleGate module="emb3d" permission="run_analysis"><Emb3d /></RoleGate>} />
-                  <Route path="/attack-simulation" element={<RoleGate module="attack_simulation" permission="run_attack_simulation"><AttackSimulation /></RoleGate>} />
-                  <Route path="/attack-simulation/:simulationId" element={<RoleGate module="attack_simulation" permission="run_attack_simulation"><AttackSimulation /></RoleGate>} />
-                  <Route path="/external-simulation" element={<Navigate to="/attack-simulation" replace />} />
-                  <Route path="/sector-packs" element={<RoleGate module="sector_intel"><SectorPacks /></RoleGate>} />
-                  <Route path="/knowledge" element={<RoleGate module="knowledge"><KnowledgeLibrary /></RoleGate>} />
-                  <Route path="/retrohunt" element={<RoleGate module="retrohunt"><RetroHunt /></RoleGate>} />
-                  <Route path="/ioc-library" element={<RoleGate module="ioc_library"><IOCLibrary /></RoleGate>} />
-                  <Route path="/ioc-library/:id" element={<RoleGate module="ioc_library"><IOCDetail /></RoleGate>} />
-                  <Route path="/ioc-node" element={<RoleGate module="ioc_library"><IOCNodeDetail /></RoleGate>} />
-                  <Route path="/cve" element={<RoleGate module="cve_library"><CVEIntelligence /></RoleGate>} />
-                  <Route path="/feeds" element={<RoleGate module="feeds" permission="manage_feeds"><FeedsManagement /></RoleGate>} />
-                  <Route path="/malware-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareAnalysis /></RoleGate>} />
-                  {!modular && <Route path="/malware-unpacker" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareUnpacker /></RoleGate>} />}
-                  {!modular && <Route path="/string-analyzer" element={<RoleGate module="malware_analysis" permission="run_analysis"><StringAnalyzer /></RoleGate>} />}
-                  {!modular && <Route path="/malware-debug" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
-                  {!modular && <Route path="/debugger" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
-                  {!modular && <Route path="/dynamic-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><DynamicAnalysis /></RoleGate>} />}
-                  <Route path="/troubleshooting" element={<RoleGate module="troubleshooting"><Troubleshooting /></RoleGate>} />
-                  <Route path="/virustotal" element={<RoleGate module="virustotal" permission="run_analysis"><VirusTotalLookup /></RoleGate>} />
-                  <Route path="/ioc-investigation" element={<RoleGate module="ioc_investigation" permission="run_analysis"><IOCInvestigation /></RoleGate>} />
-                  <Route path="*" element={<NotFound />} />
-                </Routes>
-              </Suspense>
-            </div>
-            <AppFooter />
-          </div>
-        </main>
-        <StartupIngestionIndicator />
-        <GlobalErrorPopup />
-        <SystemSelfTestPopup />
-      </div>
+      <PersonalModulesProvider>
+        <AppRoutes modular={modular} />
+      </PersonalModulesProvider>
     </BrowserRouter>
   );
 }
 
-const modularEntries = [
-  { key: 'threat_radar', label: 'Threat Radar', route: '/threat-radar', detail: 'Review signals, evidence, and cases.' },
-  { key: 'ioc_investigation', label: 'IOC Investigation', route: '/ioc-investigation', detail: 'Investigate public indicators with passive sources.' },
-  { key: 'malware_analysis', label: 'Malware Analysis', route: '/malware-analysis', detail: 'Static sample triage and reports.' },
-  { key: 'virustotal', label: 'VirusTotal Lookup', route: '/virustotal', detail: 'Look up approved indicators without submitting samples.' },
-  { key: 'asset_surface', label: 'Asset Surface', route: '/asset-surface', detail: 'Assess supplied asset inventories.' },
-  { key: 'emb3d', label: 'EMB3D', route: '/emb3d', detail: 'Map embedded-device properties to threats.' },
-];
+function AppRoutes({ modular }: { modular: boolean }) {
+  return (
+    <div className="app-shell flex overflow-hidden bg-mitre-dark">
+      <Sidebar />
+      <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div data-testid="app-route-scroll" className="app-route-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
+          <div className="app-route-content flex min-w-0 flex-1 flex-col">
+            <Suspense fallback={<div className="p-6 text-sm text-gray-500">Loading workspace...</div>}>
+              <Routes>
+                <Route path="/" element={<Navigate to="/discover" replace />} />
+                <Route path="/discover" element={<RoleGate module="discover">{modular ? <ModularHome /> : <Discover />}</RoleGate>} />
+                <Route path="/my-modules" element={<PersonalModules />} />
+                <Route path="/navigator" element={<RoleGate module="navigator"><Navigator /></RoleGate>} />
+                <Route path="/apt" element={<RoleGate module="apt_library"><APTLibrary /></RoleGate>} />
+                <Route path="/analyze" element={<RoleGate module="ai_analysis"><Analyze /></RoleGate>} />
+                <Route path="/analyze/:sessionId/report" element={<RoleGate anyModule={['ai_analysis', 'reports_research', 'investigation']}><LinkedReport /></RoleGate>} />
+                <Route path="/reports-research" element={<RoleGate module="reports_research"><ReportsResearch /></RoleGate>} />
+                <Route path="/compare" element={<RoleGate module="compare"><Compare /></RoleGate>} />
+                <Route path="/group-compare" element={<Navigate to="/compare?mode=group-vs-group" replace />} />
+                <Route path="/report" element={<RoleGate module="investigation" permission="run_analysis"><InvestigationReport /></RoleGate>} />
+                <Route path="/operations" element={<RoleGate module="operations" permission="run_analysis"><Operations /></RoleGate>} />
+                <Route path="/pipeline" element={<RoleGate module="pipeline" permission="run_analysis"><Pipeline /></RoleGate>} />
+                <Route path="/observability" element={<RoleGate module="observability" permission="view_audit"><Observability /></RoleGate>} />
+                <Route path="/statistics" element={<RoleGate module="statistics" permission="run_analysis"><Statistics /></RoleGate>} />
+                <Route path="/threat-radar" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadar /></RoleGate>} />
+                <Route path="/threat-radar/assets" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadarAssets /></RoleGate>} />
+                <Route path="/threat-radar/assets/:spaceId/:assetId" element={<RoleGate module="threat_radar" permission="run_analysis"><ThreatRadarAssets /></RoleGate>} />
+                <Route path="/threat-hunting" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
+                <Route path="/threat-hunting/new" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
+                <Route path="/threat-hunting/:huntId" element={<RoleGate module="threat_hunting" permission="run_analysis"><ThreatHunting /></RoleGate>} />
+                <Route path="/query-library" element={<RoleGate module="query_library" permission="run_analysis"><QueryLibrary /></RoleGate>} />
+                <Route path="/evidence-graph" element={<RoleGate module="evidence_graph" permission="run_analysis"><EvidenceGraph /></RoleGate>} />
+                <Route path="/admin" element={<RoleGate module="admin" anyPermission={['manage_users', 'manage_auth', 'view_audit']}><AdminUsers /></RoleGate>} />
+                <Route path="/auth-guide" element={<AuthGuide />} />
+                <Route path="/help" element={<RoleGate module="help"><HelpGuide /></RoleGate>} />
+                <Route path="/examples" element={<RoleGate module="examples"><Examples /></RoleGate>} />
+                <Route path="/sector-intel" element={<RoleGate module="sector_intel"><SectorIntel /></RoleGate>} />
+                <Route path="/asset-surface" element={<RoleGate module="asset_surface" permission="run_analysis"><AssetSurface /></RoleGate>} />
+                <Route path="/emb3d" element={<RoleGate module="emb3d" permission="run_analysis"><Emb3d /></RoleGate>} />
+                <Route path="/attack-simulation" element={<RoleGate module="attack_simulation" permission="run_attack_simulation"><AttackSimulation /></RoleGate>} />
+                <Route path="/attack-simulation/:simulationId" element={<RoleGate module="attack_simulation" permission="run_attack_simulation"><AttackSimulation /></RoleGate>} />
+                <Route path="/external-simulation" element={<Navigate to="/attack-simulation" replace />} />
+                <Route path="/sector-packs" element={<RoleGate module="sector_intel"><SectorPacks /></RoleGate>} />
+                <Route path="/knowledge" element={<RoleGate module="knowledge"><KnowledgeLibrary /></RoleGate>} />
+                <Route path="/retrohunt" element={<RoleGate module="retrohunt"><RetroHunt /></RoleGate>} />
+                <Route path="/ioc-library" element={<RoleGate module="ioc_library"><IOCLibrary /></RoleGate>} />
+                <Route path="/ioc-library/:id" element={<RoleGate module="ioc_library"><IOCDetail /></RoleGate>} />
+                <Route path="/ioc-node" element={<RoleGate module="ioc_library"><IOCNodeDetail /></RoleGate>} />
+                <Route path="/cve" element={<RoleGate module="cve_library"><CVEIntelligence /></RoleGate>} />
+                <Route path="/feeds" element={<RoleGate module="feeds" permission="manage_feeds"><FeedsManagement /></RoleGate>} />
+                <Route path="/malware-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareAnalysis /></RoleGate>} />
+                {!modular && <Route path="/malware-unpacker" element={<RoleGate module="malware_analysis" permission="run_analysis"><MalwareUnpacker /></RoleGate>} />}
+                {!modular && <Route path="/string-analyzer" element={<RoleGate module="malware_analysis" permission="run_analysis"><StringAnalyzer /></RoleGate>} />}
+                {!modular && <Route path="/malware-debug" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
+                {!modular && <Route path="/debugger" element={<RoleGate module="malware_analysis" permission="run_analysis"><Debugger /></RoleGate>} />}
+                {!modular && <Route path="/dynamic-analysis" element={<RoleGate module="malware_analysis" permission="run_analysis"><DynamicAnalysis /></RoleGate>} />}
+                <Route path="/troubleshooting" element={<RoleGate module="troubleshooting"><Troubleshooting /></RoleGate>} />
+                <Route path="/virustotal" element={<RoleGate module="virustotal" permission="run_analysis"><VirusTotalLookup /></RoleGate>} />
+                <Route path="/ioc-investigation" element={<RoleGate module="ioc_investigation" permission="run_analysis"><IOCInvestigation /></RoleGate>} />
+                <Route path="*" element={<NotFound />} />
+              </Routes>
+            </Suspense>
+          </div>
+          <AppFooter />
+        </div>
+      </main>
+      <StartupIngestionIndicator />
+      <GlobalErrorPopup />
+      <SystemSelfTestPopup />
+    </div>
+  );
+}
 
 function ModularHome() {
   const { data: user } = useCurrentUser();
-  const entries = modularEntries.filter(entry => hasModule(user, entry.key) && hasPermission(user, 'run_analysis'));
+  const { hidden } = usePersonalModules();
+  const available = availablePersonalModules(user);
+  const entries = available.filter(module => !hidden.has(module.key));
   return (
     <section className="mx-auto w-full max-w-5xl space-y-6 p-6">
       <div>
         <p className="mb-2 text-xs font-semibold uppercase tracking-widest text-mitre-accent">Modular workspace</p>
         <h1 className="text-2xl font-semibold text-gray-100">Deployment modules</h1>
-        <p className="mt-2 text-sm text-gray-400">Only modules included in this deployment and available to your account appear here.</p>
+        <p className="mt-2 text-sm text-gray-400">Only modules available to your account and shown in your view appear here.</p>
+        <Link to="/my-modules" className="secondary-action mt-4 inline-flex">My modules</Link>
       </div>
       {entries.length === 0
-        ? <p className="rounded border border-gray-800 bg-gray-950 p-4 text-gray-400">No analysis modules are available to this account.</p>
+        ? <p className="rounded border border-gray-800 bg-gray-950 p-4 text-gray-400">{available.length ? 'All available modules are hidden in your view.' : 'No analysis modules are available to this account.'}</p>
         : <div className="grid gap-3 sm:grid-cols-2">
           {entries.map(entry => <Link key={entry.key} to={entry.route} className="rounded border border-gray-800 bg-gray-950 p-4 hover:border-mitre-accent">
             <p className="font-semibold text-gray-100">{entry.label}</p>

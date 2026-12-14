@@ -8,6 +8,7 @@ import { useAppStore } from '@/store';
 import { useState } from 'react';
 import adversaryGraphIcon from '@/assets/adversarygraph-ai-icon-192.png';
 import { useCurrentUser, hasModule, hasPermission } from '@/hooks/useCurrentUser';
+import { usePersonalModules } from '@/hooks/usePersonalModules';
 import packageMetadata from '../../../package.json';
 
 type NavItem = {
@@ -117,6 +118,7 @@ export function Sidebar() {
   const { workspaces, saveWorkspace, loadWorkspace, deleteWorkspace } = useAppStore();
   const [showWorkspaces, setShowWorkspaces] = useState(false);
   const { data: user } = useCurrentUser();
+  const { hidden } = usePersonalModules();
   const logout = useMutation({
     mutationFn: authApi.logout,
     onSuccess: async () => {
@@ -132,7 +134,7 @@ export function Sidebar() {
   });
   const hasUpdate = syncStatus?.any_updates_needed ?? false;
   const visibleSections = navSections
-    .map(section => ({ ...section, items: section.items.filter(item => canViewNavItem(user, item)) }))
+    .map(section => ({ ...section, items: section.items.filter(item => canViewNavItem(user, item) && (!item.module || !hidden.has(item.module))) }))
     .filter(section => section.items.length > 0);
 
   return (
@@ -150,7 +152,12 @@ export function Sidebar() {
 
       {/* Navigation */}
       <nav aria-label="Primary" data-testid="sidebar-primary-nav" className="sidebar-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2">
-        <div className="sticky top-0 z-10 -mx-3 -mt-2 bg-mitre-navy px-3 pb-2 pt-2"><GlobalSearch /></div>
+        <div className="sticky top-0 z-10 -mx-3 -mt-2 bg-mitre-navy px-3 pb-2 pt-2"><GlobalSearch />
+          <NavLink to="/my-modules" className={({ isActive }) => clsx(
+            'mt-1 block rounded-lg px-3 py-2 text-xs font-medium',
+            isActive ? 'bg-mitre-accent/20 text-mitre-accent' : 'text-gray-400 hover:bg-gray-700/50 hover:text-white',
+          )}>My modules</NavLink>
+        </div>
         <div className="space-y-3">
           {visibleSections.map(section => (
             <section

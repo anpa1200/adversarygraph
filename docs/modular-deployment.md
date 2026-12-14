@@ -75,3 +75,14 @@ changes; API enforcement does not depend on a browser refresh.
 The same control works with the existing bundled deployment. A module left
 out of a modular deployment cannot be enabled from the UI: add it to the
 manifest and redeploy first. The admin page does not get Docker access.
+
+## Personal module visibility
+
+Open **My modules** in the sidebar to show or hide shortcuts for available
+modules in the sidebar and Discover. Each signed-in account has its own
+preferences in that browser; with sign-in off, the preferences belong to
+that browser. Use **Reset my view** to restore the defaults.
+
+This is not an access setting. A user cannot show an uninstalled, disabled,
+or unauthorized module. Hiding an available module does not disable it or
+block authorized direct links.
