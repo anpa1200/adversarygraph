@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
@@ -24,7 +25,13 @@ export function GlobalSearch() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setOpen(value => !value); }
       if (event.key === 'Escape') setOpen(false);
     };
-    window.addEventListener('keydown', handler); return () => window.removeEventListener('keydown', handler);
+    const openSearch = () => setOpen(true);
+    window.addEventListener('keydown', handler);
+    window.addEventListener('adversarygraph:open-search', openSearch);
+    return () => {
+      window.removeEventListener('keydown', handler);
+      window.removeEventListener('adversarygraph:open-search', openSearch);
+    };
   }, []);
   useEffect(() => { if (open) setTimeout(() => input.current?.focus(), 0); }, [open]);
 
@@ -47,7 +54,7 @@ export function GlobalSearch() {
       <span className="min-w-0 truncate">Search intelligence</span>
       <kbd className="shrink-0 font-sans text-[10px] text-gray-600">Ctrl K</kbd>
     </button>
-    {open && <div className="fixed inset-0 z-[80] bg-black/70 p-4 sm:p-8" onClick={() => setOpen(false)}>
+    {open && createPortal(<div className="fixed inset-0 z-[80] bg-black/70 p-4 sm:p-8" onClick={() => setOpen(false)}>
       <div className="mx-auto max-h-[calc(100vh-2rem)] max-w-3xl overflow-hidden rounded-lg border border-gray-700 bg-gray-900 shadow-2xl sm:max-h-[calc(100vh-4rem)]" onClick={event => event.stopPropagation()}>
         <input ref={input} value={query} onChange={event => setQuery(event.target.value)} placeholder="Search actor, alias, TTP, report, publisher, or evidence..."
           className="w-full bg-gray-950 border-b border-gray-700 px-5 py-4 text-base text-white outline-none focus:border-mitre-accent" />
@@ -58,7 +65,7 @@ export function GlobalSearch() {
           {!query && <p className="text-sm text-gray-500">Search across live ATT&amp;CK data and the shared 1200km CTI/IR report index.</p>}
         </div>
       </div>
-    </div>}
+    </div>, document.body)}
   </>;
 }
 

@@ -1,17 +1,20 @@
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { aptApi, attackApi, iocApi, simulationApi, syncApi, systemApi, type SelfTestResult } from '@/api/client';
 import { loadReportIndex } from '@/config/intelligence';
 import { useAppStore } from '@/store';
 import { Header } from '@/components/Layout/Header';
 import { PermissionNotice } from '@/components/PermissionNotice';
-import { useHasPermission } from '@/hooks/useCurrentUser';
+import { useHasModule, useHasPermission } from '@/hooks/useCurrentUser';
 import { safeHref } from '@/utils/url';
 
 export function Discover() {
   const canRunAnalysis = useHasPermission('run_analysis');
+  const canSeeNavigator = useHasModule('navigator');
+  const canSeeReports = useHasModule('reports_research');
+  const canSeeCves = useHasModule('cve_library');
   const canRunSimulation = useHasPermission('run_attack_simulation');
   const canManageFeeds = useHasPermission('manage_feeds');
   const {
@@ -94,16 +97,39 @@ export function Discover() {
   return (
     <div className="flex min-h-full flex-col">
       <Header title="Discover Intelligence" />
+      <section className="site-discover-hero" aria-labelledby="site-discover-heading">
+        <div className="site-discover-hero-inner">
+          <p className="site-discover-eyebrow">AdversaryGraph · CTI &amp; Detection Engineering</p>
+          <h2 id="site-discover-heading">Threat intelligence that turns into detection.</h2>
+          <p className="site-discover-lead">
+            Explore reports, indicators, and adversary behavior. Follow the evidence from an ATT&amp;CK technique to the detections linked to it.
+          </p>
+          <button type="button" className="site-hero-search"
+            onClick={() => window.dispatchEvent(new Event('adversarygraph:open-search'))}>
+            <span>Search actors, techniques, or reports</span><kbd>Ctrl K</kbd>
+          </button>
+          <nav className="site-hero-links" aria-label="Explore intelligence">
+            <span>Explore:</span>
+            {canSeeReports && <Link to="/reports-research">Research</Link>}
+            {canSeeNavigator && <Link to="/navigator">ATT&amp;CK Navigator</Link>}
+            {canSeeCves && <Link to="/cve">CVE Library</Link>}
+          </nav>
+        </div>
+      </section>
       <div data-testid="discover-scroll-region" className="flex-1 px-6 pb-10 pt-8">
         <div className="mx-auto max-w-7xl space-y-7">
           <section className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_360px]">
             <div>
-              <p className="mb-6 max-w-3xl text-sm text-gray-400">
+              <div className="site-discover-section">
+                <h2>Explore the workbench</h2>
+                <p>Start with the evidence you have.</p>
+              </div>
+              <p className="discover-original-intro mb-6 max-w-3xl text-sm text-gray-400">
                 Start with an actor, behavior, report, IOC, malware sample, asset inventory, sector, feed, detection gap, or AI analysis.
                 AdversaryGraph connects live ATT&amp;CK data, IOC enrichment, MalwareGraph analysis, asset attack-surface mapping,
                 private analysis, and the shared 1200km research ecosystem.
               </p>
-              <div className="grid gap-3 md:grid-cols-4">
+              <div className="discover-start-grid grid gap-3 md:grid-cols-4">
                 <Start title="Investigate actor" text="Profiles, campaigns, reports, aliases, behavior, and IOCs." onClick={() => navigate('/apt')} />
                 {canRunAnalysis && <Start title="Analyze report with AI" text="Extract ATT&CK evidence using your configured LLM." onClick={() => navigate('/analyze')} />}
                 <Start title="Reports / research" text="Open analyzed reports tagged by TTP, IOC, CVE, actor, sector, and infrastructure." onClick={() => navigate('/reports-research')} />
@@ -189,7 +215,7 @@ export function Discover() {
                     selfTest.mutate();
                   }}
                   disabled={!canRunAnalysis || selfTest.isPending}
-                  className="rounded border border-gray-800 bg-gray-950/40 p-3 text-left hover:border-mitre-accent hover:bg-gray-900 disabled:cursor-wait disabled:opacity-60"
+                  className="discover-stat rounded border border-gray-800 bg-gray-950/40 p-3 text-left hover:border-mitre-accent hover:bg-gray-900 disabled:cursor-wait disabled:opacity-60"
                 >
                   <b className="block text-sm text-white">{selfTest.isPending ? 'Running self-test...' : 'Run self-test'}</b>
                   <span className="mt-1 block text-xs leading-5 text-gray-500">Check API, database, Redis, ATT&CK data, API keys, and IOC sync.</span>
@@ -351,7 +377,7 @@ export function Discover() {
 
 function Start({ title, text, onClick }: { title: string; text: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} className="rounded-lg border border-gray-700 bg-gray-900 p-4 text-left hover:border-mitre-accent">
+    <button onClick={onClick} className="discover-start rounded-lg border border-gray-700 bg-gray-900 p-4 text-left hover:border-mitre-accent">
       <b className="block text-white">{title}</b>
       <span className="mt-1 block text-xs text-gray-500">{text}</span>
     </button>
@@ -363,7 +389,7 @@ function ActionLink({ label, detail, onClick }: { label: string; detail: string;
     <button
       type="button"
       onClick={onClick}
-      className="rounded border border-gray-800 bg-gray-950/40 p-3 text-left hover:border-mitre-accent hover:bg-gray-900"
+      className="discover-stat rounded border border-gray-800 bg-gray-950/40 p-3 text-left hover:border-mitre-accent hover:bg-gray-900"
     >
       <b className="block text-sm text-white">{label}</b>
       <span className="mt-1 block text-xs leading-5 text-gray-500">{detail}</span>
@@ -499,7 +525,7 @@ function SelfTestReportPopup({
                   {inventory.attack_by_domain && (
                     <div className="mt-3 grid gap-2 sm:grid-cols-3">
                       {(['technique', 'tactic', 'group'] as const).map(kind => (
-                        <div key={kind} className="rounded border border-gray-800 bg-gray-950/50 p-2 text-xs">
+                        <div key={kind} className="discover-stat rounded border border-gray-800 bg-gray-950/50 p-2 text-xs">
                           <p className="font-semibold capitalize text-gray-300">{kind}s by domain</p>
                           <div className="mt-1 space-y-0.5 text-gray-500">
                             {Object.entries(inventory.attack_by_domain?.[kind] ?? {}).map(([domain, count]) => (
@@ -584,7 +610,7 @@ function SelfTestReportPopup({
                 <h3 className="text-sm font-semibold text-white">All checks</h3>
                 <div className="mt-3 space-y-2">
                   {result.checks.map(check => (
-                    <details key={check.name} className="rounded border border-gray-800 bg-gray-950/50 p-3" open={check.status !== 'ok'}>
+                    <details key={check.name} className="discover-stat rounded border border-gray-800 bg-gray-950/50 p-3" open={check.status !== 'ok'}>
                       <summary className="cursor-pointer text-sm text-gray-200">
                         <span className={checkStatusClass(check.status)}>{checkStatusLabel(check.status)}</span>
                         <span className="ml-2 font-mono">{check.name}</span>
@@ -628,7 +654,7 @@ function providerLabel(name: string) {
 function ReportMetric({ label, value, tone = 'neutral' }: { label: string; value: string; tone?: 'neutral' | 'ok' | 'warning' | 'error' }) {
   const valueColor = tone === 'ok' ? 'text-emerald-300' : tone === 'warning' ? 'text-amber-300' : tone === 'error' ? 'text-red-300' : 'text-white';
   return (
-    <div className="rounded border border-gray-800 bg-gray-900/70 p-3">
+    <div className="discover-stat rounded border border-gray-800 bg-gray-900/70 p-3">
       <b className={`block text-lg ${valueColor}`}>{value}</b>
       <span className="text-[10px] text-gray-500">{label}</span>
     </div>
@@ -637,7 +663,7 @@ function ReportMetric({ label, value, tone = 'neutral' }: { label: string; value
 
 function InventoryMetric({ label, value, sub }: { label: string; value?: number; sub?: string }) {
   return (
-    <div className="rounded border border-gray-800 bg-gray-950/50 p-2">
+    <div className="discover-stat rounded border border-gray-800 bg-gray-950/50 p-2">
       <b className="block text-base text-white">{(value ?? 0).toLocaleString()}</b>
       <span className="text-[10px] text-gray-500">{label}</span>
       {sub && <span className="mt-0.5 block text-[10px] text-gray-600">{sub}</span>}
@@ -659,7 +685,7 @@ function checkStatusClass(status: SelfTestResult['checks'][number]['status']) {
 
 function Metric({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded border border-gray-800 bg-gray-900 p-3">
+    <div className="discover-stat rounded border border-gray-800 bg-gray-900 p-3">
       <b className="block text-xl text-white">{value}</b>
       <span className="text-[10px] text-gray-500">{label}</span>
     </div>
@@ -668,7 +694,7 @@ function Metric({ label, value }: { label: string; value: number }) {
 
 function ContextMetric({ label, value }: { label: string; value: number }) {
   return (
-    <div className="rounded border border-gray-800 bg-gray-950/40 p-3">
+    <div className="discover-stat rounded border border-gray-800 bg-gray-950/40 p-3">
       <b className="block text-lg text-white">{value}</b>
       <span className="text-[10px] text-gray-500">{label}</span>
     </div>
@@ -677,7 +703,7 @@ function ContextMetric({ label, value }: { label: string; value: number }) {
 
 function Panel({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="rounded-lg border border-gray-800 bg-gray-900/50 p-3">
+    <section className="discover-panel rounded-lg border border-gray-800 bg-gray-900/50 p-3">
       <h2 className="px-2 py-1 text-sm font-semibold text-white">{title}</h2>
       {children}
     </section>
