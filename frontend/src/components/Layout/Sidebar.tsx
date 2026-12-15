@@ -112,7 +112,7 @@ function canViewNavItem(user: CurrentUser | undefined, item: NavItem): boolean {
   );
 }
 
-export function Sidebar() {
+export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const qc = useQueryClient();
   const { workspaces, saveWorkspace, loadWorkspace, deleteWorkspace } = useAppStore();
   const [showWorkspaces, setShowWorkspaces] = useState(false);
@@ -136,7 +136,7 @@ export function Sidebar() {
     .filter(section => section.items.length > 0);
 
   return (
-    <aside aria-label="Application navigation" className="app-sidebar flex min-h-0 w-56 shrink-0 flex-col overflow-hidden border-r border-gray-700 bg-mitre-navy">
+    <aside id="app-sidebar" aria-label="Application navigation" className="app-sidebar flex min-h-0 w-56 shrink-0 flex-col overflow-hidden border-r border-gray-700 bg-mitre-navy">
       {/* Logo */}
       <div className="shrink-0 border-b border-gray-700 px-5 py-4">
         <div className="flex items-center gap-2">
@@ -170,6 +170,7 @@ export function Sidebar() {
                     {item.to ? (
                       <NavLink
                         to={item.to}
+                        onClick={onNavigate}
                         className={({ isActive }) =>
                           clsx(
                             'flex min-w-0 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors',

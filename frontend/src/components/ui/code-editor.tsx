@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import Editor, { loader, type Monaco } from '@monaco-editor/react';
 import * as monaco from 'monaco-editor/esm/vs/editor/editor.api.js';
 import 'monaco-editor/esm/vs/basic-languages/cpp/cpp.contribution.js';
@@ -20,6 +21,16 @@ if (typeof self !== 'undefined') {
   };
 }
 
+function subscribeAppearance(notify: () => void) {
+  const observer = new MutationObserver(notify);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-appearance'] });
+  return () => observer.disconnect();
+}
+
+function editorTheme() {
+  return document.documentElement.dataset.appearance?.endsWith('light') ? 'vs' : 'adversarygraph-dark';
+}
+
 export function CodeEditor({
   value,
   language = 'plaintext',
@@ -33,6 +44,7 @@ export function CodeEditor({
   readOnly?: boolean;
   onChange?: (value: string) => void;
 }) {
+  const theme = useSyncExternalStore(subscribeAppearance, editorTheme);
   const beforeMount = (monaco: Monaco) => {
     monaco.editor.defineTheme('adversarygraph-dark', {
       base: 'vs-dark',
@@ -59,7 +71,7 @@ export function CodeEditor({
       height={height}
       language={language === 'asm' ? 'plaintext' : language}
       value={value}
-      theme="adversarygraph-dark"
+      theme={theme}
       beforeMount={beforeMount}
       options={options}
       onChange={next => onChange?.(next ?? '')}

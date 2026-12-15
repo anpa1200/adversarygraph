@@ -1,5 +1,11 @@
 # Changelog
 
+## v8.1.3 - 2026-12-15
+
+- Added optional 1200km.com-inspired New Light and New Dark appearances.
+- Added an editorial Discover layout with a shortcut to intelligence search.
+- Preserved classic Dark and Light and saved appearance per browser.
+
 ## v8.1.2 - 2026-10-20
 
 - Keep Navigator detail requests bound to their domain and version; switching

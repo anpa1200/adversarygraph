@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useQuery } from '@tanstack/react-query';
 import { authApi, healthApi, type StartupStatus } from '@/api/client';
+import { AppearanceBar } from '@/components/Layout/AppearanceBar';
 import { Sidebar } from '@/components/Layout/Sidebar';
 import { AppFooter } from '@/components/Layout/AppFooter';
 import { SystemSelfTestPopup } from '@/components/SystemSelfTestPopup';
@@ -63,6 +64,7 @@ const queryClient = new QueryClient({
 });
 
 function AppShell() {
+  const [navigationOpen, setNavigationOpen] = useState(false);
   const status = useQuery({
     queryKey: ['auth-status'],
     queryFn: authApi.status,
@@ -100,9 +102,13 @@ function AppShell() {
 
   return (
     <BrowserRouter>
-      <div className="app-shell flex overflow-hidden bg-mitre-dark">
-        <Sidebar />
-        <main className="min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="app-shell flex overflow-hidden bg-mitre-dark" data-navigation-open={navigationOpen}
+        onKeyDown={event => {
+          if (event.key === 'Escape' && navigationOpen) setNavigationOpen(false);
+        }}>
+        <Sidebar onNavigate={() => setNavigationOpen(false)} />
+        <main className="app-main flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <AppearanceBar navigationOpen={navigationOpen} onToggleNavigation={() => setNavigationOpen(value => !value)} />
           <div data-testid="app-route-scroll" className="app-route-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain">
             <div className="app-route-content flex min-w-0 flex-1 flex-col">
               <Suspense fallback={<div className="p-6 text-sm text-gray-500">Loading workspace...</div>}>

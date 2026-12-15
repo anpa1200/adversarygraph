@@ -116,7 +116,7 @@ export function CVEIntelligence() {
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="cve-library-page flex h-full flex-col">
       <Header title="CVE Library" />
       <div className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-7xl space-y-5">

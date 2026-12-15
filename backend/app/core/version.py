@@ -1,2 +1,2 @@
-APP_VERSION = "8.1.2"
+APP_VERSION = "8.1.3"
 APP_USER_AGENT = f"AdversaryGraph/{APP_VERSION}"

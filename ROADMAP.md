@@ -1,6 +1,6 @@
 # Roadmap
 
-Current release: **v8.1.2** — ATT&CK v20, governed intelligence and deterministic evidence (2026-10-20)
+Current release: **v8.1.3** — optional 1200km.com appearance modes (2026-12-15; source version)
 
 For the full history see [CHANGELOG.md](CHANGELOG.md).
 

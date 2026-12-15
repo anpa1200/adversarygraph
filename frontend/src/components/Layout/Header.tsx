@@ -9,7 +9,7 @@ export function Header({ title }: { title: string }) {
   const { domain, setDomain, selectedTechniques, clearTechniques } = useAppStore();
 
   return (
-    <header className="flex items-center justify-between px-6 py-3 bg-mitre-navy border-b border-gray-700 shrink-0">
+    <header className="workspace-header flex items-center justify-between px-6 py-3 bg-mitre-navy border-b border-gray-700 shrink-0">
       <h1 className="text-base font-semibold text-white">{title}</h1>
 
       <div className="flex items-center gap-4">
